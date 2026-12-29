@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import DequeModule
 import Logging
 import NIOConcurrencyHelpers
 import NIOCore
@@ -237,6 +238,65 @@ struct HTTP3GracefulShutdownTests {
         let halfCloseOnStopSending = try requestStreamChannel.syncOptions?.getOption(.halfCloseOnStopSending)
         #expect(halfCloseOnStopSending == true)
     }
+
+    @available(anyAppleOS 27, *)
+    @Test(arguments: [4, .maxServerValue] as [HTTP3GoawayID])
+    func requestStreamCreatedAfterReceivedGoawayIsNotUsed(goawayID: HTTP3GoawayID) throws {
+        let loop = EmbeddedEventLoop()
+        let streamCreator = DeferredRequestStreamCreator(
+            unidirectional: try SingleChannelStreamCreator(
+                mode: .client,
+                eventLoop: loop,
+                embeddedStreamChannel: EmbeddedChannel(loop: loop)
+            )
+        )
+        let handler = HTTP3ConnectionHandler.client(
+            eventLoop: loop,
+            configuration: .defaults,
+            settings: HTTP3Settings(),
+            streamCreator: streamCreator,
+            logger: self.logger,
+            inboundPushStreamInitializer: HTTP3ClosureInboundStreamInitializer { _ in
+                fatalError("Push streams are not supported")
+            }
+        )
+        let connectionChannel = EmbeddedChannel(handler: handler, loop: loop)
+        defer { try? connectionChannel.close().wait() }
+        try connectionChannel.connect(to: .init(ipAddress: "127.0.0.1", port: 8000)).wait()
+
+        // The first request gets its stream, the second one waits for the peer to grant stream credit.
+        let initializedStreams = NIOLockedValueBox<[QUICStreamID]>([])
+        let requests = (0..<2).map { _ in
+            handler.createRequestStream { parameters in
+                initializedStreams.withLockedValue { $0.append(parameters.streamID) }
+                return parameters.channel.eventLoop.makeSucceededVoidFuture()
+            }
+        }
+        let firstStreamChannel = EmbeddedChannel(loop: loop)
+        streamCreator.createNextStream(channel: firstStreamChannel, streamID: 0)
+        try requests[0].wait()
+
+        handler.coordinator.receivedControlFrame(.goaway(goawayID), streamID: 3)
+
+        let outboundEvents = NIOLockedValueBox<[DebugOutboundEventsHandler.Event]>([])
+        let secondStreamChannel = EmbeddedChannel(
+            handler: DebugOutboundEventsHandler { event, _ in
+                outboundEvents.withLockedValue { $0.append(event) }
+            },
+            loop: loop
+        )
+        streamCreator.createNextStream(channel: secondStreamChannel, streamID: 4)
+
+        let error = #expect(throws: HTTP3Error.self) { try requests[1].wait() }
+        #expect(error?.code == .streamCreationError)
+        #expect(initializedStreams.withLockedValue { $0 } == [0])
+
+        // Both directions of the unused stream are aborted, and the first request isn't affected.
+        let recordedOutboundEvents = outboundEvents.withLockedValue { $0 }
+        #expect(recordedOutboundEvents.compactMap { $0.isStopSendingEvent?.code } == [.init(.requestCancelled)])
+        #expect(recordedOutboundEvents.compactMap { $0.isResetStreamEvent?.code } == [.init(.requestCancelled)])
+        #expect(throws: Never.self) { try firstStreamChannel.throwIfErrorCaught() }
+    }
 }
 
 @available(anyAppleOS 27, *)
@@ -296,6 +356,39 @@ extension HTTP3GracefulShutdownTests {
         )
         let connectionChannel = EmbeddedChannel(handler: handler, loop: loop)
         return (connectionChannel, handler, streamChannel)
+    }
+}
+
+/// A ``QUICStreamCreator`` whose bidirectional streams are only created when the test asks for it, like those of a QUIC
+/// connection without stream credit.
+struct DeferredRequestStreamCreator: QUICStreamCreator, IsolatedQUICStreamCreator {
+    let unidirectional: SingleChannelStreamCreator
+    private let pending = NIOLockedValueBox<Deque<EventLoopPromise<QUICStreamInitializerParameters>>>([])
+
+    init(unidirectional: SingleChannelStreamCreator) {
+        self.unidirectional = unidirectional
+    }
+
+    func assumeIsolated() -> DeferredRequestStreamCreator { self }
+
+    /// Creates the stream which was requested first.
+    func createNextStream(channel: EmbeddedChannel, streamID: QUICStreamID) {
+        let promise = self.pending.withLockedValue { $0.removeFirst() }
+        promise.succeed(QUICStreamInitializerParameters(channel: channel, streamID: streamID))
+    }
+
+    func createBidirectionalStream<Output: Sendable>(
+        streamInitializer: @escaping (QUICStreamInitializerParameters) -> EventLoopFuture<Output>
+    ) -> EventLoopFuture<Output> {
+        let promise = self.unidirectional.eventLoop.makePromise(of: QUICStreamInitializerParameters.self)
+        self.pending.withLockedValue { $0.append(promise) }
+        return promise.futureResult.assumeIsolated().flatMap { streamInitializer($0) }.nonisolated()
+    }
+
+    func createUnidirectionalStream<Output: Sendable>(
+        streamInitializer: @escaping (QUICStreamInitializerParameters) -> EventLoopFuture<Output>
+    ) -> EventLoopFuture<Output> {
+        self.unidirectional.createUnidirectionalStream(streamInitializer: streamInitializer)
     }
 }
 

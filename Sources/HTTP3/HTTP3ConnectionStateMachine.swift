@@ -811,20 +811,22 @@ public struct HTTP3ConnectionStateMachine: ~Copyable {
             fatalError("Outbound request stream requested before state machine started")
         case .finished:
             self = .init(state: .finished)
-            return .failedToCreateStream(
-                HTTP3Error(
-                    code: .streamCreationError,
-                    message: "Connection already closed",
-                    cause: nil,
-                    errorCode: nil,
-                    location: .here()
-                )
-            )
+            return .failedToCreateStream(.requestStreamAfterClose(location: .here()))
         }
     }
 
     @_spi(PackageInternal)
-    public mutating func outboundRequestStreamReady(streamID: QUICStreamID) {
+    public enum OutboundRequestStreamReadyAction {
+        case addHandlers
+        case rejectStream(HTTP3Error)
+    }
+
+    /// Call this once QUIC has created a request stream, before sending anything on it.
+    ///
+    /// QUIC may only create the stream once the peer grants stream credit. If the connection started quiescing or closed
+    /// in the meantime then the stream must not be used, and isn't tracked as open.
+    @_spi(PackageInternal)
+    public mutating func outboundRequestStreamReady(streamID: QUICStreamID) -> OutboundRequestStreamReadyAction {
         precondition(streamID.isBidirectional)
         switch consume self.state {
         case .notStarted:
@@ -834,11 +836,21 @@ public struct HTTP3ConnectionStateMachine: ~Copyable {
             case .server:
                 preconditionFailure("Servers can't create request streams")
             case .client:
-                initializedState.streamIDTracker.streamOpened(id: streamID)
-                self = .init(state: .initialized(initializedState))
+                // RFC 9114 § 5.2: endpoints MUST NOT initiate new requests after receipt of a GOAWAY frame. Nothing was
+                // sent on this stream yet, so that applies even if its ID is below the one in the GOAWAY.
+                switch initializedState.quiescingState.createOutboundRequestStream() {
+                case .create:
+                    initializedState.streamIDTracker.streamOpened(id: streamID)
+                    self = .init(state: .initialized(initializedState))
+                    return .addHandlers
+                case .failToCreate(let error):
+                    self = .init(state: .initialized(initializedState))
+                    return .rejectStream(error)
+                }
             }
         case .finished:
             self = .init(state: .finished)
+            return .rejectStream(.requestStreamAfterClose(location: .here()))
         }
     }
 
@@ -1341,6 +1353,16 @@ extension HTTP3Error {
             message: "Received an HTTP datagram but datagrams weren't negotiated by both peers",
             cause: nil,
             errorCode: .generalProtocolError,
+            location: location
+        )
+    }
+
+    fileprivate static func requestStreamAfterClose(location: SourceLocation) -> Self {
+        .init(
+            code: .streamCreationError,
+            message: "Connection already closed",
+            cause: nil,
+            errorCode: nil,
             location: location
         )
     }

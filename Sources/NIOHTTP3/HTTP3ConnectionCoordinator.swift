@@ -293,7 +293,20 @@ final class HTTP3ConnectionCoordinator<
                 let streamID = params.streamID
                 return streamChannel.eventLoop.makeCompletedFuture {
                     let halfClosureFuture = try Self.optIntoHalfClosure(on: params.channel)
-                    self.connectionStateMachine.outboundRequestStreamReady(streamID: streamID)
+                    switch self.connectionStateMachine.outboundRequestStreamReady(streamID: streamID) {
+                    case .addHandlers:
+                        break
+                    case .rejectStream(let error):
+                        self.logger.trace(
+                            "Rejecting outbound request stream",
+                            metadata: [LoggingKeys.quicStreamID: "\(streamID)"]
+                        )
+                        // Failing the initializer doesn't close the stream, so abort both directions.
+                        let code = QUICApplicationErrorCode(.requestCancelled)
+                        streamChannel.triggerUserOutboundEvent(QUICStopSendingEvent(code: code), promise: nil)
+                        streamChannel.triggerUserOutboundEvent(QUICResetStreamEvent(code: code), promise: nil)
+                        throw error
+                    }
                     try self.addHTTP3FrameHandlers(
                         streamChannel: streamChannel,
                         streamID: streamID,
