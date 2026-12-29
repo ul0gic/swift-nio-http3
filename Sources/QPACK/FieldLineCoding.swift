@@ -184,7 +184,18 @@ extension ByteBuffer {
     /// - Returns: The instruction, or nil if it cannot be decoded.
     @available(anyAppleOS 27, *)
     mutating func readFieldLine() throws(IntegerReadingError) -> FieldLine? {
-        guard let result = try self.readableBytesSpan.getFieldLine(at: 0) else { return nil }
+        var budget = FieldSectionBudget()
+        return try self.readFieldLine(budget: &budget) { _ in 0 }
+    }
+
+    @available(anyAppleOS 27, *)
+    mutating func readFieldLine(
+        budget: inout FieldSectionBudget,
+        nameLength: (FieldNameReference) -> Int?
+    ) throws(IntegerReadingError) -> FieldLine? {
+        guard let result = try self.readableBytesSpan.getFieldLine(at: 0, budget: &budget, nameLength: nameLength) else {
+            return nil
+        }
         self.moveReaderIndex(forwardBy: result.bytesRead)
         return result.value
     }
@@ -199,11 +210,27 @@ extension ByteBuffer {
     }
 }
 
+@available(anyAppleOS 27, *)
+enum FieldNameReference {
+    case relative(QPACKReferenceTable, index: Int)
+    case postBase(index: Int)
+}
+
 extension RawSpan {
     /// Get a single ``FieldLine``, which starts `offset` bytes into the span.
     /// - Returns: The line, or nil if it cannot be decoded.
     @available(anyAppleOS 27, *)
     func getFieldLine(at offset: Int) throws(IntegerReadingError) -> Decoded<FieldLine>? {
+        var budget = FieldSectionBudget()
+        return try self.getFieldLine(at: offset, budget: &budget) { _ in 0 }
+    }
+
+    @available(anyAppleOS 27, *)
+    fileprivate func getFieldLine(
+        at offset: Int,
+        budget: inout FieldSectionBudget,
+        nameLength: (FieldNameReference) -> Int?
+    ) throws(IntegerReadingError) -> Decoded<FieldLine>? {
         guard let firstByte = self.getByte(at: offset) else {
             return nil
         }
@@ -227,7 +254,9 @@ extension RawSpan {
             guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 4) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8) else {
+            guard let size = nameLength(.relative(table, index: index.value)), budget.consume(size),
+                let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8, budget: &budget)
+            else {
                 return nil
             }
             return .init(
@@ -243,10 +272,10 @@ extension RawSpan {
             // First 3 bits are 001. This is Literal Field Line with Literal Name
             // 4th bit is N, if set then the encoded field line MUST always be encoded with a literal representation
             let requireLiteralRepresentation = firstByte & 0x10 == 0x10
-            guard let name = try self.getQPACKEncodedString(at: offset, withPrefix: 4) else {
+            guard let name = try self.getQPACKEncodedString(at: offset, withPrefix: 4, budget: &budget) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + name.bytesRead, withPrefix: 8) else {
+            guard let value = try self.getQPACKEncodedString(at: offset + name.bytesRead, withPrefix: 8, budget: &budget) else {
                 return nil
             }
             return .init(
@@ -273,7 +302,9 @@ extension RawSpan {
             guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 3) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8) else {
+            guard let size = nameLength(.postBase(index: index.value)), budget.consume(size),
+                let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8, budget: &budget)
+            else {
                 return nil
             }
             return .init(

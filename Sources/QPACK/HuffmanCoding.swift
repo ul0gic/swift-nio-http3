@@ -79,9 +79,6 @@ extension RawSpan {
     /// `floor(encodedLength * 8 / 5)` symbols at most. We round up, which is one byte of slack
     /// at most and keeps the arithmetic obviously non-negative.
     ///
-    /// This bound is load-bearing for memory safety, not just a heuristic: ``huffmanDecode(into:)``
-    /// writes into its destination without bounds checks, relying on the destination having
-    /// been sized with this function.
     fileprivate static func maxHuffmanDecodedLength(ofEncodedLength encodedLength: Int) -> Int {
         (encodedLength * 8 + 4) / 5
     }
@@ -98,6 +95,12 @@ extension RawSpan {
     /// - Returns: The decoded octets, or nil if it can't be read.
     @available(anyAppleOS 27, *)
     func getHuffmanEncodedString(at offset: Int, length: Int) -> QPACKFieldValue? {
+        var budget = FieldSectionBudget()
+        return self.getHuffmanEncodedString(at: offset, length: length, budget: &budget)
+    }
+
+    @available(anyAppleOS 27, *)
+    func getHuffmanEncodedString(at offset: Int, length: Int, budget: inout FieldSectionBudget) -> QPACKFieldValue? {
         guard offset >= 0, offset <= self.byteCount, length >= 0, length <= self.byteCount &- offset else {
             return nil
         }
@@ -106,13 +109,13 @@ extension RawSpan {
         }
 
         let encoded = self.extracting(offset..<(offset &+ length))
-        let maxDecodedLength = Self.maxHuffmanDecodedLength(ofEncodedLength: length)
+        let maxDecodedLength = min(Self.maxHuffmanDecodedLength(ofEncodedLength: length), budget.remaining)
 
         if maxDecodedLength <= Self.huffmanStackDecodeThreshold {
             // Short UTF-8 values can use inline String storage.
             return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: maxDecodedLength) { scratch in
                 var output = OutputSpan(buffer: scratch, initializedCount: 0)
-                guard encoded.huffmanDecode(into: &output) else {
+                guard encoded.huffmanDecode(into: &output, budget: &budget) else {
                     return nil
                 }
                 let count = output.finalize(for: scratch)
@@ -123,7 +126,7 @@ extension RawSpan {
         var valid = false
         let decoded = [UInt8](unsafeUninitializedCapacity: maxDecodedLength) { backingStorage, count in
             var output = OutputSpan(buffer: backingStorage, initializedCount: 0)
-            valid = encoded.huffmanDecode(into: &output)
+            valid = encoded.huffmanDecode(into: &output, budget: &budget)
             count = output.finalize(for: backingStorage)
         }
         return valid ? QPACKFieldValue(decoded) : nil
@@ -131,13 +134,12 @@ extension RawSpan {
 
     /// Decodes the whole span as Huffman-encoded octets, appending the decoded bytes to `destination`.
     ///
-    /// - Precondition: `destination` must have room for
-    ///   ``maxHuffmanDecodedLength(ofEncodedLength:)`` bytes; the writes below are unchecked.
+    /// - Precondition: `destination` must have room for the smaller of the decoded bound and the remaining budget.
     /// - Returns: `true` if the input was a valid Huffman encoding, in which case `destination`
     ///   holds the decoded bytes. On `false` the contents of `destination` are unspecified.
     @available(anyAppleOS 27, *)
-    private func huffmanDecode(into destination: inout OutputSpan<UInt8>) -> Bool {
-        assert(destination.freeCapacity >= Self.maxHuffmanDecodedLength(ofEncodedLength: self.byteCount))
+    private func huffmanDecode(into destination: inout OutputSpan<UInt8>, budget: inout FieldSectionBudget) -> Bool {
+        assert(destination.freeCapacity >= min(Self.maxHuffmanDecodedLength(ofEncodedLength: self.byteCount), budget.remaining))
 
         // The loop writes through an `UnsafeMutableBufferPointer` rather than calling
         // `destination.append(_:)`. `append` bounds-checks and bumps the span's count on every
@@ -160,6 +162,7 @@ extension RawSpan {
                         return false
                     }
                     if t.flags.contains(.symbol) {
+                        guard budget.consume(1) else { return false }
                         buffer[initializedCount] = t.sym
                         initializedCount &+= 1
                     }
@@ -169,6 +172,7 @@ extension RawSpan {
                         return false
                     }
                     if t.flags.contains(.symbol) {
+                        guard budget.consume(1) else { return false }
                         buffer[initializedCount] = t.sym
                         initializedCount &+= 1
                     }

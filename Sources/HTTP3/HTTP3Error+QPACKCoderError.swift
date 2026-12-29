@@ -85,6 +85,14 @@ extension HTTP3Error {
                 errorCode: .qpackDecompressionFailed,
                 location: location
             )
+        case .decodeError(.fieldSectionTooLarge):
+            self.init(
+                code: .fieldSectionTooLarge,
+                message: "Decoded field section exceeds the local limit",
+                cause: error,
+                errorCode: .excessiveLoad,
+                location: location
+            )
         case .decodeError(.invalidHeaderName), .decodeError(.invalidHeaderValue):
             // The field section decoded fine, but a field name or value isn't valid in HTTP/3: a malformed message.
             self.init(

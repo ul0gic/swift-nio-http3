@@ -162,19 +162,7 @@ public struct HTTP3StreamStateMachine: ~Copyable {
                     return .decodeHeader(partialHeader)
                 case .returnFrame(.pushPromise):
                     self = .init(state: .idle(idleState))
-                    // RFC 9114 § 7.2.5: A server MUST NOT use a push ID that is larger than the client has provided in a MAX_PUSH_ID frame (Section 7.2.7).
-                    // A client MUST treat receipt of a PUSH_PROMISE frame that contains a larger push ID than the client has advertised as a connection error of H3_ID_ERROR.
-                    // RFC 9114 § 7.2.7: ... a server cannot push until it receives a MAX_PUSH_ID frame.
-                    // We don't support push at all in this implementation, and provide no way to send a max push id. Therefore, _any_ push promise is above the max ID and therefore not allowed
-                    return .emitConnectionError(
-                        .init(
-                            code: .unexpectedFrame,
-                            message: "Unexpected push promise",
-                            cause: nil,
-                            errorCode: .idError,
-                            location: .here()
-                        )
-                    )
+                    return .emitConnectionError(.unsupportedPushPromise())
                 case .returnFrame(let frame):
                     self = .init(state: .idle(idleState))
                     return .returnFrame(frame.asFullFrameNotHeadersOrPush())
@@ -373,8 +361,11 @@ public struct HTTP3StreamStateMachine: ~Copyable {
     private let state: State
 
     @_spi(PackageInternal)
-    public init(streamType: HTTP3StreamType.Framed, incoming: Bool) {
-        let frameDecoder = HTTP3FrameDecoderStateMachine()
+    public init(streamType: HTTP3StreamType.Framed, incoming: Bool, maximumEncodedFieldSectionSize: Int? = nil) {
+        let frameDecoder = HTTP3FrameDecoderStateMachine(
+            maximumEncodedFieldSectionSize: maximumEncodedFieldSectionSize,
+            isControlStream: streamType == .control
+        )
         let frameValidator = HTTP3FrameValidator(streamType: streamType, incoming: incoming)
         let readState = ReadState(decoder: frameDecoder)
         self.init(state: .idle(.init(validator: frameValidator, readState: readState)))
@@ -531,8 +522,14 @@ public struct HTTP3StreamStateMachine: ~Copyable {
                     return .previousError
                 }
             case .emitConnectionError(let error):
+                var error = error
+                if error.code == .unexpectedFrame, case .incomingControlStream(let control) = idleState.validator,
+                    control.awaitingSettings
+                {
+                    error = HTTP3FrameValidator.ControlStreamSequenceValidator.missingSettings(received: "field section")
+                }
                 self = .init(state: .previousError(.init(error: error, seenEOF: idleState.readState.hasSeenEOF)))
-                return .emitConnectionError(error)
+                return error.code == .fieldSectionTooLarge ? .emitStreamError(error) : .emitConnectionError(error)
             case .emitStreamError(let error):
                 self = .init(state: .previousError(.init(error: error, seenEOF: idleState.readState.hasSeenEOF)))
                 return .emitStreamError(error)

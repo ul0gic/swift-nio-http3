@@ -136,10 +136,11 @@ public final class QPACKCoder<
     ///     entirely.
     ///   - decoderMaxBlockedStreams: How many streams may be blocked at once waiting for entries which haven't
     ///     arrived on the peer's encoder stream yet. Exceeding this is a connection error.
+    ///   - maximumFieldSectionSize: The decoded size advertised in SETTINGS, including per-field overhead.
     ///   - errorDelegate: Receives the request for an outbound encoder stream.
     ///
     /// - Important:
-    ///   The two decoder limits describe what this endpoint's decoder accepts from the peer's encoder, so they must
+    ///   The two dynamic table limits describe what this endpoint's decoder accepts from the peer's encoder, so they must
     ///   match the `SETTINGS_QPACK_MAX_TABLE_CAPACITY` and `SETTINGS_QPACK_BLOCKED_STREAMS` this endpoint
     ///   advertises when sending its own SETTINGS frame.
     @_spi(PackageInternal)
@@ -147,11 +148,13 @@ public final class QPACKCoder<
         encoderTableMaxCapacity: Int,
         decoderTableMaxCapacity: Int,
         decoderMaxBlockedStreams: Int,
+        maximumFieldSectionSize: Int? = nil,
         errorDelegate: ConnectionDelegate
     ) {
         self.stateMachine = QPACKStateMachine(
             decoderTableMaxCapacity: decoderTableMaxCapacity,
-            decoderMaxBlockedStreams: decoderMaxBlockedStreams
+            decoderMaxBlockedStreams: decoderMaxBlockedStreams,
+            maximumFieldSectionSize: maximumFieldSectionSize
         )
         self.encoderTableMaxCapacity = encoderTableMaxCapacity
         self.connection = errorDelegate

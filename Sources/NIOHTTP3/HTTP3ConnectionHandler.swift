@@ -84,6 +84,7 @@ public final class HTTP3ConnectionHandler<
         streamCreator: StreamCreator,
         type: HTTP3ConnectionType,
         preferHuffmanEncoding: Bool,
+        maximumEncodedFieldSectionSize: Int? = nil,
         maxBufferedDatagramBytes: Int,
         logger: Logger,
         inboundStreamInitializer: InboundStreamInitializer,
@@ -108,6 +109,7 @@ public final class HTTP3ConnectionHandler<
             streamCreator: streamCreator,
             type: type,
             preferHuffmanEncoding: preferHuffmanEncoding,
+            maximumEncodedFieldSectionSize: maximumEncodedFieldSectionSize,
             maxBufferedDatagramBytes: maxBufferedDatagramBytes,
             logger: logger
         )
@@ -176,6 +178,7 @@ public final class HTTP3ConnectionHandler<
             streamCreator: streamCreator,
             type: .server,
             preferHuffmanEncoding: configuration.preferHuffmanEncoding,
+            maximumEncodedFieldSectionSize: configuration.maximumEncodedFieldSectionSize,
             maxBufferedDatagramBytes: configuration.maxBufferedDatagramBytes,
             logger: logger,
             inboundStreamInitializer: inboundRequestStreamInitializer,
@@ -243,6 +246,7 @@ public final class HTTP3ConnectionHandler<
             streamCreator: streamCreator,
             type: .client,
             preferHuffmanEncoding: configuration.preferHuffmanEncoding,
+            maximumEncodedFieldSectionSize: configuration.maximumEncodedFieldSectionSize,
             maxBufferedDatagramBytes: configuration.maxBufferedDatagramBytes,
             logger: logger,
             inboundStreamInitializer: inboundPushStreamInitializer,
@@ -633,6 +637,9 @@ public struct HTTP3ServerConfiguration: Sendable {
     /// connection.
     public var maxBufferedDatagramBytes: Int = 64 * 1024
 
+    /// Limits the encoded HEADERS payload independently of the decoded size advertised in SETTINGS.
+    public var maximumEncodedFieldSectionSize: Int?
+
     private init(rttProvider: @escaping (@Sendable () -> TimeAmount)) {
         self.rttProvider = rttProvider
     }
@@ -657,6 +664,9 @@ public struct HTTP3ClientConfiguration: Sendable {
     /// The maximum number of bytes from HTTP/3 datagrams that can be buffered at one time per
     /// connection.
     public var maxBufferedDatagramBytes: Int = 64 * 1024
+
+    /// Limits the encoded HEADERS payload independently of the decoded size advertised in SETTINGS.
+    public var maximumEncodedFieldSectionSize: Int?
 
     private init() {}
 

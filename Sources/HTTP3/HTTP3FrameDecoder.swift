@@ -44,11 +44,15 @@ public struct HTTP3FrameDecoder {
 
     /// Indicates the next decoding step.
     private var nextStep: NextStep = .decodeFrameType
+    private let maximumEncodedFieldSectionSize: Int?
+    var isControlStream = false
 
     @_spi(PackageInternal)
-    public init() {}
+    public init(maximumEncodedFieldSectionSize: Int? = nil) {
+        self.maximumEncodedFieldSectionSize = maximumEncodedFieldSectionSize
+    }
 
-    /// - Note: Any error thrown from here should be treated as a connection-level error.
+    /// - Note: A local field section limit applies only to the affected request stream.
     /// - Returns: A frame if one can be decoded from the available bytes, or `nil` if more bytes are needed.
     @_spi(PackageInternal)
     public mutating func decode(buffer: inout ByteBuffer) throws(HTTP3Error) -> HTTP3PartialFrameOrUnknown? {
@@ -143,6 +147,27 @@ public struct HTTP3FrameDecoder {
                 self.nextStep = .skipBytes(length: Int(length))
                 return .returnFrame(.unknown)
             case .cancelPush, .goaway, .headers, .maxPushID, .pushPromise, .settings:
+                if self.isControlStream, type == .headers || type == .pushPromise {
+                    throw HTTP3Error(
+                        code: .unexpectedFrame,
+                        message: "Unexpected field section on the control stream",
+                        cause: nil,
+                        errorCode: .frameUnexpected,
+                        location: .here()
+                    )
+                }
+                if type == .pushPromise, self.maximumEncodedFieldSectionSize != nil {
+                    throw HTTP3Error.unsupportedPushPromise()
+                }
+                if type == .headers, let limit = self.maximumEncodedFieldSectionSize, length > limit {
+                    throw HTTP3Error(
+                        code: .fieldSectionTooLarge,
+                        message: "Encoded field section exceeds the local limit",
+                        cause: nil,
+                        errorCode: .excessiveLoad,
+                        location: .here()
+                    )
+                }
                 self.nextStep = .decodePayload(type: type, length: length)
             }
             return .continueDecodeLoop

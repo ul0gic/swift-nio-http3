@@ -43,9 +43,7 @@ public enum QPACKError: Error, Sendable, Hashable {
 
     /// Whether the failure is fatal to the connection, rather than only to the stream it happened on.
     ///
-    /// Everything which may leave the two dynamic tables out of sync is a connection error. The only stream errors
-    /// are field sections which decoded fine, but whose field names or values are not valid in HTTP/3, such as upper
-    /// case names: the message is malformed, but the connection is not at fault.
+    /// Malformed HTTP fields and local field section limits only affect the request stream.
     public var isConnectionError: Bool {
         switch self {
         case .decodeError(let decoderError):
