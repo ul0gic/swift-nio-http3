@@ -115,7 +115,7 @@ struct DynamicHeaderTableTests {
             let entry = table.get(relativeIndex: relativeIndex)
             let absoluteIndex = 10 - relativeIndex
             #expect(entry?.name.canonicalName == "name\(absoluteIndex)")
-            #expect(entry?.value == "value\(absoluteIndex)")
+            #expect(entry?.value.text == "value\(absoluteIndex)")
             #expect(entry?.absoluteIndex == absoluteIndex)
             let entryByAbsolute = table.get(absoluteIndex: absoluteIndex)
             #expect(entry == entryByAbsolute)
@@ -455,11 +455,11 @@ extension DynamicHeaderTable {
         value: String?
     ) -> DynamicTableLookupResult? {
         guard let name = HTTPField.Name(name) else { return nil }
-        return self.findExistingHeader(named: name, value: value)
+        return self.findExistingHeader(named: name, value: value.map { QPACKFieldValue($0) })
     }
 
     @discardableResult
     fileprivate mutating func addHeader(named name: String, value: String) throws -> Int {
-        try self.addHeader(named: HTTPField.Name(name)!, value: value)
+        try self.addHeader(named: HTTPField.Name(name)!, value: QPACKFieldValue(value))
     }
 }

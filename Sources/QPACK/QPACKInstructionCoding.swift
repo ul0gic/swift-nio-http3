@@ -57,7 +57,7 @@ extension ByteBuffer {
                 return nil
             }
             self.moveReaderIndex(forwardBy: name.bytesRead + value.bytesRead)
-            return .insertWithLiteralName(name: name.value, value: value.value)
+            return .insertWithLiteralName(name: name.value.lossyString, value: value.value)
         } else if firstByte & 0x20 == 0x20 {
             // Third bit is 1, i.e. we begin with a 001 pattern. This is setDynamicTableCapacity
             guard let capacity = try self.readQPACKPrefixedInteger(as: Int.self, withPrefix: 5) else {
@@ -138,7 +138,7 @@ extension OutputRawSpan {
                 prefixBits = 0x80  // 10
             }
             self.appendQPACKPrefixedInteger(relativeIndex, prefix: 6, prefixBits: prefixBits)
-            self.appendQPACKEncodedString(value, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+            self.appendQPACKFieldValue(value, preferHuffmanEncoding: preferHuffmanEncoding)
         case .insertWithLiteralName(let name, let value):
             self.appendQPACKEncodedString(
                 name,
@@ -146,7 +146,7 @@ extension OutputRawSpan {
                 prefix: 6,
                 prefixBits: 0x40
             )
-            self.appendQPACKEncodedString(value, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+            self.appendQPACKFieldValue(value, preferHuffmanEncoding: preferHuffmanEncoding)
         case .duplicateEntry(let relativeIndex):
             self.appendQPACKPrefixedInteger(relativeIndex, prefix: 5, prefixBits: 0)
         }
@@ -180,10 +180,10 @@ extension QPACKEncodedLength {
         case .setDynamicTableCapacity(let capacity):
             Self.prefixedInteger(capacity, prefix: 5)
         case .insertWithNameReference(_, let relativeIndex, let value):
-            Self.prefixedInteger(relativeIndex, prefix: 6) &+ Self.maxString(byteCount: value.utf8.count, prefix: 8)
+            Self.prefixedInteger(relativeIndex, prefix: 6) &+ Self.maxString(byteCount: value.count, prefix: 8)
         case .insertWithLiteralName(let name, let value):
             Self.maxString(byteCount: name.utf8.count, prefix: 6)
-                &+ Self.maxString(byteCount: value.utf8.count, prefix: 8)
+                &+ Self.maxString(byteCount: value.count, prefix: 8)
         case .duplicateEntry(let relativeIndex):
             Self.prefixedInteger(relativeIndex, prefix: 5)
         }

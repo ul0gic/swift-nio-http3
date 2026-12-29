@@ -58,7 +58,7 @@ struct HuffmanCodingTests {
             at: 0,
             length: self.scratchBuffer.readableBytes
         )
-        #expect(decoded == string, "Failed to decode '\(string)'", sourceLocation: sourceLocation)
+        #expect(decoded?.text == string, "Failed to decode '\(string)'", sourceLocation: sourceLocation)
     }
 
     @available(anyAppleOS 27, *)
@@ -163,7 +163,7 @@ struct HuffmanCodingTests {
                     at: 0,
                     length: self.scratchBuffer.readableBytes
                 )
-                #expect(decoded == string)
+                #expect(decoded?.text == string)
             }
         }
     }
@@ -194,7 +194,7 @@ struct HuffmanCodingTests {
                 at: 0,
                 length: self.scratchBuffer.readableBytes
             )
-            #expect(decoded == string)
+            #expect(decoded?.text == string)
         }
     }
 }

@@ -36,7 +36,7 @@ struct StringCodingTests {
     private mutating func decodeString(from array: [UInt8], withPrefix prefix: Int) throws -> String? {
         self.scratchBuffer.clear()
         self.scratchBuffer.writeBytes(array)
-        return try self.scratchBuffer.readQPACKEncodedString(withPrefix: prefix)
+        return try self.scratchBuffer.readQPACKEncodedString(withPrefix: prefix)?.text
     }
 
     @available(anyAppleOS 27, *)
@@ -364,7 +364,7 @@ struct StringCodingTests {
                     prefixBits: prefixBits
                 )
             }
-            try expectEveryTruncationIsIncomplete(encoded, decodingTo: value) {
+            try expectEveryTruncationIsIncomplete(encoded, decodingTo: QPACKFieldValue(value)) {
                 span,
                 offset throws(IntegerReadingError) in
                 try span.getQPACKEncodedString(at: offset, withPrefix: prefix)

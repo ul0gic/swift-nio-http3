@@ -19,7 +19,7 @@ extension ByteBuffer {
     /// Will move the reader index to the end of the string.
     /// If a qpack encoded string cannot be read, nil will be returned and the index will be left where it was.
     @available(anyAppleOS 27, *)
-    mutating func readQPACKEncodedString(withPrefix prefix: Int) throws(IntegerReadingError) -> String? {
+    mutating func readQPACKEncodedString(withPrefix prefix: Int) throws(IntegerReadingError) -> QPACKFieldValue? {
         guard let result = try self.getQPACKEncodedString(at: self.readerIndex, withPrefix: prefix) else {
             return nil
         }
@@ -32,7 +32,7 @@ extension ByteBuffer {
     func getQPACKEncodedString(
         at: Int,
         withPrefix prefix: Int
-    ) throws(IntegerReadingError) -> Decoded<String>? {
+    ) throws(IntegerReadingError) -> Decoded<QPACKFieldValue>? {
         // An index far below the reader index wraps around to an offset far past the end of the span, which the
         // span reader rejects like any other offset outside the span.
         try self.readableBytesSpan.getQPACKEncodedString(at: at &- self.readerIndex, withPrefix: prefix)
@@ -45,7 +45,7 @@ extension RawSpan {
     func getQPACKEncodedString(
         at offset: Int,
         withPrefix prefix: Int
-    ) throws(IntegerReadingError) -> Decoded<String>? {
+    ) throws(IntegerReadingError) -> Decoded<QPACKFieldValue>? {
         /// RFC 9204 4.1.2: The prefix size, N, can have a value between 2 and 8, inclusive. The remainder of the string literal is unmodified.
         precondition(prefix >= 2)
         precondition(prefix <= 8)
@@ -65,7 +65,7 @@ extension RawSpan {
         }
         let start = offset &+ lengthInt.bytesRead
 
-        let string: String
+        let string: QPACKFieldValue
         if huffmanEncoded {
             // Checks the length against the bytes we have, and returns nil if the string runs past them.
             guard let decoded = self.getHuffmanEncodedString(at: start, length: lengthInt.value) else {
@@ -80,10 +80,10 @@ extension RawSpan {
                 return nil
             }
             string = self.extracting(start..<(start &+ lengthInt.value)).withUnsafeBytes { bytes in
-                String(decoding: bytes, as: UTF8.self)
+                QPACKFieldValue(bytes)
             }
         }
-        return Decoded<String>(value: string, bytesRead: lengthInt.bytesRead &+ lengthInt.value)
+        return Decoded<QPACKFieldValue>(value: string, bytesRead: lengthInt.bytesRead &+ lengthInt.value)
     }
 }
 
@@ -186,5 +186,14 @@ extension String {
         }
         var copy = self
         return copy.withUTF8 { body($0.span) }
+    }
+}
+
+extension OutputRawSpan {
+    @available(anyAppleOS 27, *)
+    mutating func appendQPACKFieldValue(_ value: QPACKFieldValue, preferHuffmanEncoding: Bool) {
+        value.withUnsafeBytes {
+            self.appendQPACKEncodedString($0.span, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+        }
     }
 }

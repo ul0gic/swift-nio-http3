@@ -149,11 +149,8 @@ struct QPACKDecoder {
     /// Add an entry to the dynamic table and (maybe) return an insertCountIncrement.
     private mutating func addDynamicTableEntry(
         validatedName name: HTTPField.Name,
-        unvalidatedValue: String
+        unvalidatedValue: QPACKFieldValue
     ) throws -> QPACKDecoderInstruction? {
-        // The table keeps an `HTTPField`, which would replace characters which aren't permitted with spaces. This is
-        // the only place which sees the value as it was sent, so it has to be checked here, not by `decodeLine`.
-        //
         // In a field section, `invalidHeaderValue` is only a stream error (see `isConnectionErrorInRequestStream`):
         // just that one message is malformed. Here it is a connection error: the encoder has already counted the
         // insert, so skipping it would leave the two tables out of sync. The caller reports it as
@@ -168,7 +165,7 @@ struct QPACKDecoder {
     /// insertCountIncrement.
     private mutating func insertDynamicTableEntry(
         validatedName name: HTTPField.Name,
-        validatedValue value: String
+        validatedValue value: QPACKFieldValue
     ) throws -> QPACKDecoderInstruction? {
         try self.dynamicTable.addHeader(named: name, value: value)
         let insertCount = self.dynamicTable.insertCount
@@ -235,24 +232,19 @@ struct QPACKDecoder {
     private func decodeLine(_ line: FieldLine, prefix: FieldSectionPrefix) throws(QPACKDecoderError) -> HTTPField {
         switch line {
         case .indexed(let table, let index):
-            let name: HTTPField.Name
-            let value: String
             switch table {
             case .staticTable:
                 guard let entry = StaticHeaderTable.get(at: index) else {
                     throw QPACKDecoderError.invalidReference
                 }
-                name = entry.name
-                value = entry.value
+                return .init(name: entry.name, value: entry.value)
             case .dynamicTable:
                 // In a field line representation, a relative index of 0 refers to the entry with absolute index equal to Base - 1
                 // `index` comes from the wire and can be larger than Base, which yields a negative absolute index.
                 let absoluteIndex = prefix.base - 1 - index
                 let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-                name = entry.name
-                value = entry.value
+                return entry.value.field(named: entry.name)
             }
-            return .init(name: name, value: value)
         case .literal(let requireLiteralRepresentation, let name, let value):
             guard let fieldName = HTTPField.Name(parsed: name) else {
                 throw QPACKDecoderError.invalidHeaderName
@@ -292,7 +284,7 @@ struct QPACKDecoder {
                 throw QPACKDecoderError.invalidReference
             }
             let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-            return .init(name: entry.name, value: entry.value)
+            return entry.value.field(named: entry.name)
         case .literalWithNameReferenceWithPostBase(let requireLiteralRepresentation, let index, let value):
             // With a Required Insert Count of zero, Base is the peer's Delta Base, which can be `Int.max`.
             let (absoluteIndex, overflow) = prefix.base.addingReportingOverflow(index)
@@ -342,18 +334,13 @@ extension HTTPField {
     @available(anyAppleOS 27, *)
     static func makeField(
         name: HTTPField.Name,
-        validatingValue value: String,
+        validatingValue value: QPACKFieldValue,
         requireLiteralRepresentation: Bool
     ) throws(QPACKDecoderError) -> HTTPField {
-        var field = HTTPField(name: name, value: value)
-        // `HTTPField.init(name:value:)` legalizes the value: it trims leading and trailing whitespace, and replaces
-        // characters which aren't permitted with spaces. Trimming is fine, but RFC 9114 § 10.3 requires a value
-        // with characters which aren't permitted to be rejected. A valid value is kept as it is, so comparing it
-        // with `value` takes no time, and only a value `HTTPField` changed needs the second, exact scan.
-        if field.value != value && !Self.isPermittedValue(value) {
+        guard Self.isPermittedValue(value) else {
             throw QPACKDecoderError.invalidHeaderValue
         }
-
+        var field = value.field(named: name)
         if requireLiteralRepresentation {
             field.indexingStrategy = .disallow
         }
@@ -366,13 +353,8 @@ extension HTTPField {
     /// Unlike `HTTPField.isValidValue`, this permits leading and trailing whitespace. That isn't part of the value
     /// according to the grammar, but RFC 9114 § 10.3 only makes characters which aren't permitted malformed.
     @available(anyAppleOS 27, *)
-    static func isPermittedValue(_ value: String) -> Bool {
-        #if os(watchOS)
-        // `String.UTF8View.span` is unavailable on watchOS.
-        return value.withContiguousUTF8 { Self.isPermittedValue($0) }
-        #else
-        return Self.isPermittedValue(value.utf8.span)
-        #endif
+    static func isPermittedValue(_ value: QPACKFieldValue) -> Bool {
+        value.withUnsafeBytes { Self.isPermittedValue($0.span) }
     }
 
     @available(anyAppleOS 27, *)

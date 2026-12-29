@@ -64,7 +64,7 @@ struct StaticQPACKEncoderTests {
                     requireLiteralRepresentation: false,
                     table: .staticTable,
                     index: 1,
-                    value: "/" + String(repeating: "a", count: 300)
+                    value: QPACKFieldValue("/" + String(repeating: "a", count: 300))
                 ),
                 .indexed(.staticTable, index: 29),
                 .literal(requireLiteralRepresentation: false, name: "x-custom-header", value: "some-custom-value"),

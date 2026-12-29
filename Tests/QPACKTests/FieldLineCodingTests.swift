@@ -497,7 +497,7 @@ struct FieldLineCodingTests {
                 requireLiteralRepresentation: true,
                 table: .dynamicTable,
                 index: 1000,
-                value: String(repeating: "v", count: 200)
+                value: QPACKFieldValue(String(repeating: "v", count: 200))
             ),
             .literalWithNameReferenceWithPostBase(requireLiteralRepresentation: false, index: 1, value: "abc"),
             .literalWithNameReferenceWithPostBase(
