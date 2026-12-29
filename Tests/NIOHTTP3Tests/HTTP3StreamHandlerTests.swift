@@ -227,11 +227,13 @@ struct NIOHTTP3StreamHandlerTests {
 
     /// The peer's encoder instruction which inserts the entry ``testBlockedRequestPartialHeaderBytes`` needs.
     @available(anyAppleOS 27, *)
-    private var testUnblockingEncoderInstruction: QPACKEncoderInstruction {
-        QPACKEncoderInstruction.insertWithLiteralName(
-            name: "cookie",
-            value: "test"
+    private var testUnblockingEncoderInstruction: ByteBuffer {
+        var buffer = ByteBuffer()
+        QPACKEncoderInstructionEncoder(preferHuffmanEncoding: false).encode(
+            data: .insertWithLiteralName(name: "cookie", value: "test"),
+            out: &buffer
         )
+        return buffer
     }
 
     private let logger = Logger(label: "NIOHTTP3StreamHandlerTests")
@@ -266,6 +268,30 @@ struct NIOHTTP3StreamHandlerTests {
         }
         // The connection error tears the stream down, nothing is forwarded on it.
         #expect(try channel.readInbound(as: HTTP3Frame.self) == nil)
+    }
+
+    @available(anyAppleOS 27, *)
+    @Test func zeroTableCapacityRejectsFirstEncoderInstructionByte() throws {
+        var errors: [HTTP3Error] = []
+        let delegate = QPACKInboundStreamDelegate(
+            qpackCoder: makeTestQPACKCoder(decoderTableMaxCapacity: 0, decoderMaxBlockedStreams: 0),
+            connection: TestDelegate(onConnectionError: { errors.append($0) })
+        )
+        let channel = EmbeddedChannel(
+            handler: QPACKInboundEncoderStreamHandler(acceptsInstructions: false, delegate: delegate)
+        )
+        try channel.writeInbound(ByteBuffer())
+        #expect(errors.isEmpty)
+
+        var instruction = self.testUnblockingEncoderInstruction
+        let firstByte = instruction.readSlice(length: 1)
+        try channel.writeInbound(#require(firstByte))
+        #expect(errors.count == 1)
+        expectH3ErrorEqual(
+            error: errors.first,
+            expectedCode: .qpackEncoderStreamError,
+            expectedH3ErrorCode: .qpackEncoderStreamError
+        )
     }
 
     /// Receive headers which can't yet be decoded, but can be later.
@@ -303,7 +329,16 @@ struct NIOHTTP3StreamHandlerTests {
         #expect(seenEvents.isEmpty())
 
         // The missing entry arrives on the peer's encoder stream, which unblocks the decode.
-        try qpackCoder.receivedIncomingEncoderInstruction(self.testUnblockingEncoderInstruction)
+        let delegate = QPACKInboundStreamDelegate(qpackCoder: qpackCoder, connection: TestDelegate())
+        let encoder = EmbeddedChannel(
+            handler: QPACKInboundEncoderStreamHandler(acceptsInstructions: true, delegate: delegate),
+            loop: eventLoop
+        )
+        var instruction = self.testUnblockingEncoderInstruction
+        let firstByte = instruction.readSlice(length: 1)
+        try encoder.writeInbound(#require(firstByte))
+        #expect(seenEvents.isEmpty())
+        try encoder.writeInbound(instruction)
 
         // Make sure we read the right value
         guard let readFrameAny = seenEvents.popFirst()?.readValue else {

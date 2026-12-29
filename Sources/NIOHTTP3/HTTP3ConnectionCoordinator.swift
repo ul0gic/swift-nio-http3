@@ -43,6 +43,7 @@ final class HTTP3ConnectionCoordinator<
     /// Setting this creates a strong retain cycle which is broken by the connection handler when
     /// it's removed from the channel pipeline.
     private var connection: HTTP3ConnectionHandler<QUICStreamCreator, InboundStreamInitializer>?
+    private let acceptsEncoderInstructions: Bool
     private let preferHuffmanEncoding: Bool
     private let logger: Logger
     /// Instances of stream handlers which need to be pinged whenever a dynamic table entry is added.
@@ -65,6 +66,7 @@ final class HTTP3ConnectionCoordinator<
         self.connectionStateMachine = .init(settings: localSettings, type: type)
         self.streamCreator = streamCreator
         self.logger = logger
+        self.acceptsEncoderInstructions = localSettings.qpackMaximumTableCapacity > 0
         self.preferHuffmanEncoding = preferHuffmanEncoding
         self.datagramBuffer = HTTP3DatagramBuffer(maxAllowedSize: maxBufferedDatagramBytes)
 
@@ -562,6 +564,7 @@ final class HTTP3ConnectionCoordinator<
             let qpackCoder = self.forceUnwrapQPACKCoder(sourceLocation: .here())
             // qpack streams do not carry h3 frames
             let forwarder = QPACKInboundEncoderStreamHandler(
+                acceptsInstructions: self.acceptsEncoderInstructions,
                 delegate: QPACKInboundStreamDelegate(
                     qpackCoder: qpackCoder,
                     connection: self

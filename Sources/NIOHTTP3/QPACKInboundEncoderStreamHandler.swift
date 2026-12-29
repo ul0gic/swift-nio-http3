@@ -31,11 +31,11 @@ protocol QPACKInboundEncoderStreamDelegate: ~Copyable {
 final class QPACKInboundEncoderStreamHandler<Delegate: QPACKInboundEncoderStreamDelegate>: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
 
-    let decoder: NIOSingleStepByteToMessageProcessor<QPACKEncoderInstructionDecoder>
+    let decoder: NIOSingleStepByteToMessageProcessor<QPACKEncoderInstructionDecoder>?
     let delegate: Delegate
 
-    init(delegate: consuming Delegate) {
-        self.decoder = NIOSingleStepByteToMessageProcessor(QPACKEncoderInstructionDecoder())
+    init(acceptsInstructions: Bool, delegate: consuming Delegate) {
+        self.decoder = acceptsInstructions ? NIOSingleStepByteToMessageProcessor(QPACKEncoderInstructionDecoder()) : nil
         self.delegate = delegate
     }
 
@@ -53,8 +53,15 @@ final class QPACKInboundEncoderStreamHandler<Delegate: QPACKInboundEncoderStream
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let byteBuffer = Self.unwrapInboundIn(data)
+        // RFC 9204 § 3.2.3 forbids encoder instructions when the maximum table capacity is zero.
+        guard let decoder = self.decoder else {
+            if byteBuffer.readableBytes > 0 {
+                self.delegate.onError(HTTP3Error(QPACKError.invalidEncoderInstruction, location: .here()))
+            }
+            return
+        }
         do {
-            try self.decoder.process(buffer: byteBuffer) { instruction in
+            try decoder.process(buffer: byteBuffer) { instruction in
                 try self.delegate.onReceivedInstruction(instruction)
             }
         } catch let error as QPACKError {
