@@ -171,12 +171,12 @@ enum FieldLine: Sendable, Hashable {
         requireLiteralRepresentation: Bool,
         table: QPACKReferenceTable,
         index: Int,
-        value: String
+        value: QPACKFieldValue
     )
     /// 4.5.5. Literal Field Line with Post-Base Name Reference.
-    case literalWithNameReferenceWithPostBase(requireLiteralRepresentation: Bool, index: Int, value: String)
+    case literalWithNameReferenceWithPostBase(requireLiteralRepresentation: Bool, index: Int, value: QPACKFieldValue)
     /// 4.5.6. Literal Field Line with Literal Name.
-    case literal(requireLiteralRepresentation: Bool, name: String, value: String)
+    case literal(requireLiteralRepresentation: Bool, name: String, value: QPACKFieldValue)
 }
 
 extension ByteBuffer {
@@ -252,7 +252,7 @@ extension RawSpan {
             return .init(
                 value: .literal(
                     requireLiteralRepresentation: requireLiteralRepresentation,
-                    name: name.value,
+                    name: name.value.lossyString,
                     value: value.value
                 ),
                 bytesRead: name.bytesRead + value.bytesRead
@@ -347,13 +347,13 @@ extension OutputRawSpan {
             let t = table == .staticTable ? UInt8.maskForBit(bit: 4) : 0
             let prefixBits = n | t | 0x40
             self.appendQPACKPrefixedInteger(index, prefix: 4, prefixBits: prefixBits)
-            self.appendQPACKEncodedString(value, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+            self.appendQPACKFieldValue(value, preferHuffmanEncoding: preferHuffmanEncoding)
         case .literalWithNameReferenceWithPostBase(let requireLiteralRepresentation, let index, let value):
             // First 4 bits are 0000. Then N. Then index. Then value
             // // When the 'N' bit is set, the encoded field line MUST always be encoded with a literal representation
             let prefixBits = requireLiteralRepresentation ? UInt8.maskForBit(bit: 5) : 0
             self.appendQPACKPrefixedInteger(index, prefix: 3, prefixBits: prefixBits)
-            self.appendQPACKEncodedString(value, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+            self.appendQPACKFieldValue(value, preferHuffmanEncoding: preferHuffmanEncoding)
         case .literal(let requireLiteralRepresentation, let name, let value):
             // First 3 bits are 001. Then N. Then name. Then value
             // // When the 'N' bit is set, the encoded field line MUST always be encoded with a literal representation
@@ -365,7 +365,7 @@ extension OutputRawSpan {
                 prefix: 4,
                 prefixBits: prefixBits
             )
-            self.appendQPACKEncodedString(value, preferHuffmanEncoding: preferHuffmanEncoding, prefix: 8)
+            self.appendQPACKFieldValue(value, preferHuffmanEncoding: preferHuffmanEncoding)
         }
     }
 
@@ -442,12 +442,12 @@ extension QPACKEncodedLength {
         case .indexedWithPostBase(let index):
             Self.prefixedInteger(index, prefix: 4)
         case .literalWithNameReference(_, _, let index, let value):
-            Self.prefixedInteger(index, prefix: 4) &+ Self.maxString(byteCount: value.utf8.count, prefix: 8)
+            Self.prefixedInteger(index, prefix: 4) &+ Self.maxString(byteCount: value.count, prefix: 8)
         case .literalWithNameReferenceWithPostBase(_, let index, let value):
-            Self.prefixedInteger(index, prefix: 3) &+ Self.maxString(byteCount: value.utf8.count, prefix: 8)
+            Self.prefixedInteger(index, prefix: 3) &+ Self.maxString(byteCount: value.count, prefix: 8)
         case .literal(_, let name, let value):
             Self.maxString(byteCount: name.utf8.count, prefix: 4)
-                &+ Self.maxString(byteCount: value.utf8.count, prefix: 8)
+                &+ Self.maxString(byteCount: value.count, prefix: 8)
         }
     }
 

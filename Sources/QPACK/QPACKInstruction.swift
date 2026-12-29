@@ -37,9 +37,9 @@ public enum QPACKEncoderInstruction: Sendable, Hashable {
     /// 4.3.1. Set Dynamic Table Capacity.
     case setDynamicTableCapacity(Int)
     /// 4.3.2. Insert with Name Reference.
-    case insertWithNameReference(QPACKReferenceTable, relativeIndex: Int, value: String)
+    case insertWithNameReference(QPACKReferenceTable, relativeIndex: Int, value: QPACKFieldValue)
     /// 4.3.3. Insert with Literal Name.
-    case insertWithLiteralName(name: String, value: String)
+    case insertWithLiteralName(name: String, value: QPACKFieldValue)
     /// 4.3.4. Duplicate.
     case duplicateEntry(relativeIndex: Int)
 }
@@ -53,4 +53,19 @@ public enum QPACKDecoderInstruction: Sendable, Hashable {
     case streamCancellation(streamID: QUICStreamID)
     /// 4.4.3. Insert Count Increment.
     case insertCountIncrement(increment: Int)
+}
+
+@available(anyAppleOS 27, *)
+extension QPACKEncoderInstruction {
+    public static func insertWithNameReference(
+        _ table: QPACKReferenceTable,
+        relativeIndex: Int,
+        value: String
+    ) -> Self {
+        .insertWithNameReference(table, relativeIndex: relativeIndex, value: QPACKFieldValue(value))
+    }
+
+    public static func insertWithLiteralName(name: String, value: String) -> Self {
+        .insertWithLiteralName(name: name, value: QPACKFieldValue(value))
+    }
 }

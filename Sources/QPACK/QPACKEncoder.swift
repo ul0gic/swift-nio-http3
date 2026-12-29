@@ -108,11 +108,11 @@ struct StreamTracker {
 /// A bit like ``FieldLine`` but without caring about wire representation.
 @available(anyAppleOS 27, *)
 enum HeaderRepresentation {
-    case literal(requireLiteralRepresentation: Bool, name: HTTPField.Name, value: String)
+    case literal(requireLiteralRepresentation: Bool, name: HTTPField.Name, value: QPACKFieldValue)
     case staticTableReference(index: Int)
-    case staticTableNameReference(requireLiteralRepresentation: Bool, index: Int, value: String)
+    case staticTableNameReference(requireLiteralRepresentation: Bool, index: Int, value: QPACKFieldValue)
     case dynamicTableReference(absoluteIndex: Int)
-    case dynamicTableNameReference(requireLiteralRepresentation: Bool, absoluteIndex: Int, value: String)
+    case dynamicTableNameReference(requireLiteralRepresentation: Bool, absoluteIndex: Int, value: QPACKFieldValue)
 
     var requiredIndex: Int? {
         switch self {

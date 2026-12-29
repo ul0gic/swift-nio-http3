@@ -156,10 +156,10 @@ enum StaticHeaderTable {
         }
 
         if let value {
-            for index in group.first where Self.raw[index].value == value {
+            for index in group.first where Self.raw[index].value.utf8.elementsEqual(value.utf8) {
                 return (index: index, containsValue: true)
             }
-            for index in group.second where Self.raw[index].value == value {
+            for index in group.second where Self.raw[index].value.utf8.elementsEqual(value.utf8) {
                 return (index: index, containsValue: true)
             }
         }

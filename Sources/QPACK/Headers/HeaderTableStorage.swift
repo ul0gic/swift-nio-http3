@@ -16,36 +16,16 @@ import DequeModule
 import HTTPTypes
 
 struct HeaderTableEntry: Sendable, Hashable {
-    /// The actual field (name and value).
-    private var field: HTTPField
-    /// The absolute index, which is fixed for the lifetime of the entry as per RFC 9204 § 3.2.4.
-    var absoluteIndex: Int
-    /// The name of the field.
-    var name: HTTPField.Name {
-        self.field.name
-    }
-
-    /// The value of the field.
-    var value: String {
-        self.field.value
-    }
-
-    fileprivate init(name: HTTPField.Name, value: String, absoluteIndex: Int) {
-        let field = HTTPField(name: name, value: value)
-        self.init(field: field, absoluteIndex: absoluteIndex)
-    }
-
-    fileprivate init(field: HTTPField, absoluteIndex: Int) {
-        self.field = field
-        self.absoluteIndex = absoluteIndex
-    }
+    let name: HTTPField.Name
+    let value: QPACKFieldValue
+    let absoluteIndex: Int
 
     /// RFC 9204 § 3.2.1:
     ///
     /// The size of an entry is the sum of its name's length in bytes, its value's length in bytes, and 32 additional bytes.
     /// The size of an entry is calculated using the length of its name and value without Huffman encoding applied.
     var length: Int {
-        self.name.rawName.utf8.count + self.value.utf8.count + 32
+        self.name.rawName.utf8.count + self.value.count + 32
     }
 }
 
@@ -94,7 +74,7 @@ struct HeaderTableStorage: Sendable {
         case none
     }
 
-    func closestMatch(name: HTTPField.Name, value: String) -> MatchType {
+    func closestMatch(name: HTTPField.Name, value: QPACKFieldValue) -> MatchType {
         var partialIndex: Int?
         var lengthBeforePartial = 0
 
@@ -169,7 +149,7 @@ struct HeaderTableStorage: Sendable {
 
     mutating func add(
         name: HTTPField.Name,
-        value: String,
+        value: QPACKFieldValue,
         maximumEvictableAbsoluteIndex: Int?
     ) throws(HeaderTableError) -> HeaderTableEntry {
         // This can't overflow unless we have more than Int.max items.
@@ -258,7 +238,7 @@ extension HeaderTableStorage: CustomStringConvertible {
     @usableFromInline
     var description: String {
         let array: [(String, String)] = self.headers.map { header in
-            (header.name.canonicalName, header.value)
+            (header.name.canonicalName, header.value.lossyString)
         }
         return array.description
     }

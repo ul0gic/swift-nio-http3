@@ -20,6 +20,44 @@ import Testing
 @_spi(PackageInternal) @testable import QPACK
 
 struct EncodeDecodeTests {
+    @available(anyAppleOS 27, *)
+    @Test(arguments: [(32, false), (32, true), (160, true)])
+    func preserveFieldOctets(prefixLength: Int, preferHuffmanEncoding: Bool) throws {
+        let value = [UInt8](repeating: 0x61, count: prefixLength) + [0x80, 0xff]
+        let indexed = HTTPField(name: .userAgent, value: value)
+        var literal = indexed
+        literal.indexingStrategy = .disallow
+        let fields = [literal, indexed]
+
+        var (encoder, capacity) = DynamicQPACKEncoder.create(
+            peersDecoderTableMaxCapacity: 256,
+            dynamicTableMaxCapacity: 256,
+            dynamicTableInitialCapacity: 256,
+            maxBlockedStreams: 1,
+            targetEvictableFraction: 0
+        )
+        var (section, instructions) = encodeWithExactRoom(encoder.maxEncodedLength(of: fields)) { output in
+            encoder.encode(headers: fields, forStream: 0, into: &output, preferHuffmanEncoding: preferHuffmanEncoding)
+        }
+        var decoder = QPACKDecoder(dynamicTableMaxCapacity: 256)
+        var stream = ByteBuffer()
+        let writer = QPACKEncoderInstructionEncoder(preferHuffmanEncoding: preferHuffmanEncoding)
+        writer.encode(data: try #require(capacity), out: &stream)
+        for instruction in instructions {
+            writer.encode(data: instruction, out: &stream)
+        }
+        while let instruction = try stream.readQPACKEncoderInstruction() {
+            _ = try decoder.processInstruction(instruction)
+        }
+
+        let encodedPrefix = try #require(try section.readFieldSectionPrefix())
+        let prefix = try #require(decoder.decodeFieldSectionPrefix(encodedPrefix))
+        #expect(prefix.requiredInsertCount == 1)
+        let result = decoder.decodeFieldSection(prefix: prefix, lines: section, streamID: 0)
+        let (decoded, _) = try #require(try result.unwrap())
+        #expect(decoded.map { $0.withUnsafeBytesOfValue { Array($0) } } == [value, value])
+    }
+
     /// Dynamic table is disabled, literal should be sent as a literal.
     @available(anyAppleOS 27, *)
     @Test func encodeLiteral() {

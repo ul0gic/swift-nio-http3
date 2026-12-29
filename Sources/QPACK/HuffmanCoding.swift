@@ -95,9 +95,9 @@ extension RawSpan {
     /// - Parameters:
     ///   - offset: The offset into the span of the encoded bytes to read.
     ///   - length: The number of huffman-encoded octets to read.
-    /// - Returns: The decoded `String`, or nil if it can't be read.
+    /// - Returns: The decoded octets, or nil if it can't be read.
     @available(anyAppleOS 27, *)
-    func getHuffmanEncodedString(at offset: Int, length: Int) -> String? {
+    func getHuffmanEncodedString(at offset: Int, length: Int) -> QPACKFieldValue? {
         guard offset >= 0, offset <= self.byteCount, length >= 0, length <= self.byteCount &- offset else {
             return nil
         }
@@ -109,28 +109,24 @@ extension RawSpan {
         let maxDecodedLength = Self.maxHuffmanDecodedLength(ofEncodedLength: length)
 
         if maxDecodedLength <= Self.huffmanStackDecodeThreshold {
-            // Decode into a stack buffer and then hand the exact byte count to `String`, so short
-            // results can live inline in the `String` rather than forcing a heap allocation.
+            // Short UTF-8 values can use inline String storage.
             return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: maxDecodedLength) { scratch in
                 var output = OutputSpan(buffer: scratch, initializedCount: 0)
                 guard encoded.huffmanDecode(into: &output) else {
                     return nil
                 }
                 let count = output.finalize(for: scratch)
-                return String(decoding: scratch[..<count], as: UTF8.self)
+                return QPACKFieldValue(scratch[..<count])
             }
         }
 
-        // For long values, decode straight into the `String`'s storage rather than paying for a
-        // scratch buffer plus a copy. This over-reserves by up to 1.6x, but such values are far
-        // beyond the inline-storage limit anyway, so the allocation was unavoidable.
-        return try? String(unsafeUninitializedCapacity: maxDecodedLength) { backingStorage in
+        var valid = false
+        let decoded = [UInt8](unsafeUninitializedCapacity: maxDecodedLength) { backingStorage, count in
             var output = OutputSpan(buffer: backingStorage, initializedCount: 0)
-            guard encoded.huffmanDecode(into: &output) else {
-                throw HuffmanDecodeError.invalidState
-            }
-            return output.finalize(for: backingStorage)
+            valid = encoded.huffmanDecode(into: &output)
+            count = output.finalize(for: backingStorage)
         }
+        return valid ? QPACKFieldValue(decoded) : nil
     }
 
     /// Decodes the whole span as Huffman-encoded octets, appending the decoded bytes to `destination`.
@@ -185,9 +181,4 @@ extension RawSpan {
             }
         }
     }
-}
-
-private enum HuffmanDecodeError: Error {
-    /// The decoder entered an invalid state. Usually this means invalid input.
-    case invalidState
 }

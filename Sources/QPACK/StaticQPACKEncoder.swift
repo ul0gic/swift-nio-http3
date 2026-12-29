@@ -140,7 +140,8 @@ public struct StaticQPACKEncoder {
         _ header: HTTPField,
         requireLiteralRepresentation: Bool
     ) -> HeaderRepresentation {
-        let staticTableEntry = StaticHeaderTable.find(name: header.name, value: header.value)
+        let value = QPACKFieldValue(header)
+        let staticTableEntry = StaticHeaderTable.find(name: header.name, value: value.text)
         if let staticTableEntry, staticTableEntry.containsValue {
             // Exact match in static table
             return .staticTableReference(index: staticTableEntry.index)
@@ -149,14 +150,14 @@ public struct StaticQPACKEncoder {
             return .staticTableNameReference(
                 requireLiteralRepresentation: requireLiteralRepresentation,
                 index: staticTableEntry.index,
-                value: header.value
+                value: value
             )
         } else {
             // We already checked static table, and there's no dynamic table, so it's a literal
             return .literal(
                 requireLiteralRepresentation: requireLiteralRepresentation,
                 name: header.name,
-                value: header.value
+                value: value
             )
         }
     }
@@ -230,6 +231,7 @@ extension QPACKEncodedLength {
         // present, is a string literal.
         let maxIndex = Self.prefixedInteger(indexLimit, prefix: 3)
         let maxName = Self.maxString(byteCount: header.name.canonicalName.utf8.count, prefix: 4)
-        return max(maxName, maxIndex) &+ Self.maxString(byteCount: header.value.utf8.count, prefix: 8)
+        let valueLength = header.withUnsafeBytesOfValue { $0.count }
+        return max(maxName, maxIndex) &+ Self.maxString(byteCount: valueLength, prefix: 8)
     }
 }

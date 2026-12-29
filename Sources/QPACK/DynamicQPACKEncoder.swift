@@ -229,7 +229,8 @@ public struct DynamicQPACKEncoder {
         maxBlockedStreams: Int
     ) -> QPACKEncodeSingleResult {
         let requireLiteralRepresentation = false
-        let staticTableEntry = StaticHeaderTable.find(name: header.name, value: header.value)
+        let value = QPACKFieldValue(header)
+        let staticTableEntry = StaticHeaderTable.find(name: header.name, value: value.text)
         if let staticTableEntry, staticTableEntry.containsValue {
             // Exact match in static table
             return .init(headerRepresentation: .staticTableReference(index: staticTableEntry.index), instruction: nil)
@@ -240,7 +241,7 @@ public struct DynamicQPACKEncoder {
         )
         let avoidBlocking = potentiallyBlockedStreams >= maxBlockedStreams
 
-        let dynamicTableEntry = self.table.findExistingHeader(named: header.name, value: header.value)
+        let dynamicTableEntry = self.table.findExistingHeader(named: header.name, value: value)
 
         if let dynamicTableEntry, dynamicTableEntry.containsValue {
             // Exact match in dynamic table
@@ -251,7 +252,7 @@ public struct DynamicQPACKEncoder {
                     do {
                         let duplicatedAbsoluteIndex = try self.table.addHeader(
                             named: header.name,
-                            value: header.value
+                            value: value
                         )
                         self.table.addReference(duplicatedAbsoluteIndex)
                         return .init(
@@ -286,20 +287,20 @@ public struct DynamicQPACKEncoder {
                     headerRepresentation: .staticTableNameReference(
                         requireLiteralRepresentation: requireLiteralRepresentation,
                         index: staticTableEntry.index,
-                        value: header.value
+                        value: value
                     ),
                     instruction: nil
                 )
             }
             // If we're allowed to block then try adding the match to the dynamic table then return that reference
             do {
-                let absoluteIndex = try self.table.addHeader(named: header.name, value: header.value)
+                let absoluteIndex = try self.table.addHeader(named: header.name, value: value)
                 let instruction =
                     QPACKEncoderInstruction
                     .insertWithNameReference(
                         .staticTable,
                         relativeIndex: staticTableEntry.index,
-                        value: header.value
+                        value: value
                     )
                 self.table.addReference(absoluteIndex)
                 return .init(
@@ -314,7 +315,7 @@ public struct DynamicQPACKEncoder {
                         headerRepresentation: .staticTableNameReference(
                             requireLiteralRepresentation: requireLiteralRepresentation,
                             index: staticTableEntry.index,
-                            value: header.value
+                            value: value
                         ),
                         instruction: nil
                     )
@@ -330,7 +331,7 @@ public struct DynamicQPACKEncoder {
                 headerRepresentation: .dynamicTableNameReference(
                     requireLiteralRepresentation: requireLiteralRepresentation,
                     absoluteIndex: dynamicTableEntry.absoluteIndex,
-                    value: header.value
+                    value: value
                 ),
                 instruction: nil
             )
@@ -341,17 +342,17 @@ public struct DynamicQPACKEncoder {
                     headerRepresentation: .literal(
                         requireLiteralRepresentation: false,
                         name: header.name,
-                        value: header.value
+                        value: value
                     ),
                     instruction: nil
                 )
             }
             do {
-                let absoluteIndex = try self.table.addHeader(named: header.name, value: header.value)
+                let absoluteIndex = try self.table.addHeader(named: header.name, value: value)
                 self.table.addReference(absoluteIndex)
                 return .init(
                     headerRepresentation: .dynamicTableReference(absoluteIndex: absoluteIndex),
-                    instruction: .insertWithLiteralName(name: header.name.canonicalName, value: header.value)
+                    instruction: .insertWithLiteralName(name: header.name.canonicalName, value: value)
                 )
             } catch {
                 switch error {
@@ -361,7 +362,7 @@ public struct DynamicQPACKEncoder {
                         headerRepresentation: .literal(
                             requireLiteralRepresentation: false,
                             name: header.name,
-                            value: header.value
+                            value: value
                         ),
                         instruction: nil
                     )
