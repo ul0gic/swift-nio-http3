@@ -424,7 +424,7 @@ struct HTTP3ConnectionStateMachineTests {
 
         // Open a request stream before the server's SETTINGS arrive.
         let streamID: QUICStreamID = 0
-        stateMachine.outboundRequestStreamReady(streamID: streamID)
+        _ = stateMachine.outboundRequestStreamReady(streamID: streamID)
 
         let action = stateMachine.receivedControlFrame(
             .settings(HTTP3Settings(enableConnectProtocol: serverAllowsExtendedConnect))
@@ -533,9 +533,9 @@ struct HTTP3ConnectionStateMachineTests {
         var stateMachine = HTTP3ConnectionStateMachine.makeInitialized(type: .client, idGenerator: &idGenerator)
 
         // Let's say we have some request streams already
-        stateMachine.outboundRequestStreamReady(streamID: 0)
-        stateMachine.outboundRequestStreamReady(streamID: 4)
-        stateMachine.outboundRequestStreamReady(streamID: 8)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 0)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 4)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 8)
 
         // And then get a goaway with id 4. It should cancel the streams >= that id
         let action2 = stateMachine.receivedControlFrame(.goaway(4))
@@ -718,6 +718,60 @@ struct HTTP3ConnectionStateMachineTests {
         error.expect(code: .streamCreationError, h3ErrorCode: nil)
     }
 
+    /// QUIC may only create a requested stream once the peer grants stream credit. If a GOAWAY arrives before that, the
+    /// request is a new one, whether or not its stream ID is below the ID in the GOAWAY.
+    @available(anyAppleOS 27, *)
+    @Test(arguments: [4, .maxServerValue] as [HTTP3GoawayID])
+    func outboundRequestStreamReadyAfterReceivedGoaway(goawayID: HTTP3GoawayID) {
+        var idGenerator = IDGenerator(type: .client)
+        var stateMachine = HTTP3ConnectionStateMachine.makeInitialized(type: .client, idGenerator: &idGenerator)
+
+        // One request is in flight, another one is waiting for its stream.
+        _ = stateMachine.outboundRequestStreamReady(streamID: 0)
+        guard case .create = stateMachine.outboundRequestStreamRequested() else {
+            Issue.record("Expected to be allowed to create a request stream")
+            return
+        }
+
+        let action1 = stateMachine.receivedControlFrame(.goaway(goawayID))
+        guard case .none = action1 else {
+            Issue.record("Unexpected action \(String(describing: action1))")
+            return
+        }
+
+        let action2 = stateMachine.outboundRequestStreamReady(streamID: 4)
+        guard case .rejectStream(let error) = action2 else {
+            Issue.record("Unexpected action \(action2)")
+            return
+        }
+        error.expect(code: .streamCreationError, h3ErrorCode: nil)
+        let isStreamOpen = stateMachine.isStreamOpen(4)
+        #expect(!isStreamOpen)
+
+        // The rejected stream doesn't hold up closing the connection.
+        let action3 = stateMachine.streamClosed(streamID: 0, streamType: .request)
+        guard case .closeConnection = action3 else {
+            Issue.record("Unexpected action \(String(describing: action3))")
+            return
+        }
+    }
+
+    @available(anyAppleOS 27, *)
+    @Test func outboundRequestStreamReadyAfterShutdown() {
+        var idGenerator = IDGenerator(type: .client)
+        var stateMachine = HTTP3ConnectionStateMachine.makeInitialized(type: .client, idGenerator: &idGenerator)
+
+        _ = stateMachine.outboundRequestStreamRequested()
+        #expect(stateMachine.shutdownConnectionImmediately() == .shutdown)
+
+        let action = stateMachine.outboundRequestStreamReady(streamID: 0)
+        guard case .rejectStream(let error) = action else {
+            Issue.record("Unexpected action \(action)")
+            return
+        }
+        error.expect(code: .streamCreationError, h3ErrorCode: nil)
+    }
+
     /// A stream which was still being created when the connection shut down must not be tracked as open.
     @available(anyAppleOS 27, *)
     @Test func encoderStreamReadyAfterShutdown() {
@@ -784,9 +838,9 @@ struct HTTP3ConnectionStateMachineTests {
         var stateMachine = HTTP3ConnectionStateMachine.makeInitialized(type: .client, idGenerator: &idGenerator)
 
         // Open some request streams
-        stateMachine.outboundRequestStreamReady(streamID: 0)
-        stateMachine.outboundRequestStreamReady(streamID: 4)
-        stateMachine.outboundRequestStreamReady(streamID: 8)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 0)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 4)
+        _ = stateMachine.outboundRequestStreamReady(streamID: 8)
 
         let error = HTTP3Error(
             code: .remoteConnectionError,
@@ -911,7 +965,7 @@ struct HTTP3ConnectionStateMachineTests {
         #expect(stateMachine.sendGoaway(goawayID: 0)?.isSendGoaway == true)
 
         let streamID = idGenerator.outboundBidi()
-        stateMachine.outboundRequestStreamReady(streamID: streamID)
+        _ = stateMachine.outboundRequestStreamReady(streamID: streamID)
         #expect(stateMachine.receivedDatagram(streamID: streamID).isForward)
     }
 
@@ -941,7 +995,7 @@ struct HTTP3ConnectionStateMachineTests {
             _ = stateMachine.inboundRequestStreamReceived(streamID: streamID)
 
         case .client:
-            stateMachine.outboundRequestStreamReady(streamID: streamID)
+            _ = stateMachine.outboundRequestStreamReady(streamID: streamID)
         }
 
         // The stream is open but datagrams are buffered until we know whether they're supported.
@@ -977,7 +1031,7 @@ struct HTTP3ConnectionStateMachineTests {
             _ = stateMachine.inboundRequestStreamReceived(streamID: streamID)
 
         case .client:
-            stateMachine.outboundRequestStreamReady(streamID: streamID)
+            _ = stateMachine.outboundRequestStreamReady(streamID: streamID)
         }
 
         // The stream is open but datagrams are buffered until we know whether they're supported.
