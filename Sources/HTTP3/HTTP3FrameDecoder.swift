@@ -44,11 +44,20 @@ public struct HTTP3FrameDecoder {
 
     /// Indicates the next decoding step.
     private var nextStep: NextStep = .decodeFrameType
+    private let maximumEncodedFieldSectionSize: Int?
+    private let isControlStream: Bool
 
     @_spi(PackageInternal)
-    public init() {}
+    public init(maximumEncodedFieldSectionSize: Int? = nil) {
+        self.init(streamType: .request, maximumEncodedFieldSectionSize: maximumEncodedFieldSectionSize)
+    }
 
-    /// - Note: Any error thrown from here should be treated as a connection-level error.
+    init(streamType: HTTP3StreamType.Framed, maximumEncodedFieldSectionSize: Int?) {
+        self.isControlStream = streamType == .control
+        self.maximumEncodedFieldSectionSize = maximumEncodedFieldSectionSize
+    }
+
+    /// - Note: A local field section limit applies only to the affected request stream.
     /// - Returns: A frame if one can be decoded from the available bytes, or `nil` if more bytes are needed.
     @_spi(PackageInternal)
     public mutating func decode(buffer: inout ByteBuffer) throws(HTTP3Error) -> HTTP3PartialFrameOrUnknown? {
@@ -142,7 +151,26 @@ public struct HTTP3FrameDecoder {
                 // We know length must fit in an Int now.
                 self.nextStep = .skipBytes(length: Int(length))
                 return .returnFrame(.unknown)
+            case .headers where self.isControlStream, .pushPromise where self.isControlStream:
+                throw HTTP3Error(
+                    code: .unexpectedFrame,
+                    message: "Unexpected field section on the control stream",
+                    cause: nil,
+                    errorCode: .frameUnexpected,
+                    location: .here()
+                )
+            case .pushPromise where self.maximumEncodedFieldSectionSize != nil:
+                throw HTTP3Error.unsupportedPushPromise()
             case .cancelPush, .goaway, .headers, .maxPushID, .pushPromise, .settings:
+                if type == .headers, let limit = self.maximumEncodedFieldSectionSize, length > limit {
+                    throw HTTP3Error(
+                        code: .fieldSectionTooLarge,
+                        message: "Encoded field section exceeds the local limit",
+                        cause: nil,
+                        errorCode: .excessiveLoad,
+                        location: .here()
+                    )
+                }
                 self.nextStep = .decodePayload(type: type, length: length)
             }
             return .continueDecodeLoop

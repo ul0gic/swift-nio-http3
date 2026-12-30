@@ -23,6 +23,17 @@ public import HTTPTypes
 /// Errors may have a ``HTTP3Error/cause``, an underlying error which caused the operation to fail.
 @available(anyAppleOS 27, *)
 public struct HTTP3Error: Error, Sendable {
+    // RFC 9114 §§ 7.2.5, 7.2.7: this implementation never advertises MAX_PUSH_ID.
+    static func unsupportedPushPromise() -> Self {
+        Self(
+            code: .unexpectedFrame,
+            message: "Unexpected push promise",
+            cause: nil,
+            errorCode: .idError,
+            location: .here()
+        )
+    }
+
     /// A high-level error code to provide a broad classification.
     public var code: Code
 
@@ -133,6 +144,7 @@ extension HTTP3Error {
     public struct Code: Hashable, Sendable, CustomStringConvertible {
         private enum Wrapped: Hashable, Sendable {
             case invalidFramePayload
+            case fieldSectionTooLarge
             case forbiddenFrameType
             case unexpectedFrame
             case firstControlFrameNotSettings
@@ -170,6 +182,10 @@ extension HTTP3Error {
         /// Unable to decode a HTTP frame payload.
         public static var invalidFramePayload: Self {
             Self(.invalidFramePayload)
+        }
+
+        public static var fieldSectionTooLarge: Self {
+            Self(.fieldSectionTooLarge)
         }
 
         /// A frames type integer is not allowed, as per RFC 9114 § 7.2.8.

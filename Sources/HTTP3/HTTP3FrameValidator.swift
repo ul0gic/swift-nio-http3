@@ -44,21 +44,30 @@ enum HTTP3FrameValidator: ~Copyable {
             self.state = state
         }
 
+        func inboundFrameError(_ error: HTTP3Error) -> HTTP3Error {
+            switch self.state {
+            case .awaitingSettings where error.code == .unexpectedFrame: Self.missingSettings(received: "field section")
+            default: error
+            }
+        }
+
+        private static func missingSettings(received: String) -> HTTP3Error {
+            HTTP3Error(
+                code: .firstControlFrameNotSettings,
+                message: "Expected settings, got \(received)",
+                cause: nil,
+                errorCode: .missingSettings,
+                location: .here()
+            )
+        }
+
         mutating func processUnknownFrame() -> UnknownFrameAction {
             // RFC 9114 § 9: where a known frame type is required to be in a specific location, such as the SETTINGS frame as the first frame of
             // the control stream (see Section 6.2.1), an unknown frame type does not satisfy that requirement and SHOULD be treated as an error.
             switch consume self.state {
             case .awaitingSettings:
                 self = .init(state: .previousError)
-                return .emitConnectionError(
-                    HTTP3Error(
-                        code: .firstControlFrameNotSettings,
-                        message: "Expected settings, got unknown",
-                        cause: nil,
-                        errorCode: .missingSettings,
-                        location: .here()
-                    )
-                )
+                return .emitConnectionError(Self.missingSettings(received: "unknown"))
             case .gotSettings:
                 self = .init(state: .gotSettings)
                 return .dropFrame
@@ -80,15 +89,7 @@ enum HTTP3FrameValidator: ~Copyable {
                 case .cancelPush, .goaway, .maxPushID, .data, .headers, .pushPromise:
                     self = .init(state: .previousError)
                     // If the first frame of the control stream is any other frame type, this MUST be treated as a connection error of type H3_MISSING_SETTINGS
-                    return .emitConnectionError(
-                        HTTP3Error(
-                            code: .firstControlFrameNotSettings,
-                            message: "Expected settings, got \(frame.type)",
-                            cause: nil,
-                            errorCode: .missingSettings,
-                            location: .here()
-                        )
-                    )
+                    return .emitConnectionError(Self.missingSettings(received: "\(frame.type)"))
                 }
             case .gotSettings:
                 switch frame {
@@ -566,7 +567,7 @@ enum HTTP3FrameValidator: ~Copyable {
 
     /// Checks that incoming frames are in the right order for a control stream, and that there are no outgoing frames.
     struct IncomingControlStreamValidator: ~Copyable {
-        private var sequenceValidator = ControlStreamSequenceValidator()
+        fileprivate var sequenceValidator = ControlStreamSequenceValidator()
 
         mutating func processInboundFrame(_ frame: HTTP3Frame) -> ProcessFrameAction {
             // The only thing to check is the ordering, we don't need to do anything more than the sequence validator
@@ -684,6 +685,13 @@ enum HTTP3FrameValidator: ~Copyable {
         case emitConnectionError(HTTP3Error)
         case emitStreamError(HTTP3Error)
         case previousError
+    }
+
+    func inboundFrameError(_ error: HTTP3Error) -> HTTP3Error {
+        switch self {
+        case .incomingControlStream(let control): control.sequenceValidator.inboundFrameError(error)
+        default: error
+        }
     }
 
     mutating func processInboundFrame(_ frame: HTTP3Frame) -> ProcessFrameAction {

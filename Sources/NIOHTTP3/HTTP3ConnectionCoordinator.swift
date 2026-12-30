@@ -44,6 +44,7 @@ final class HTTP3ConnectionCoordinator<
     /// it's removed from the channel pipeline.
     private var connection: HTTP3ConnectionHandler<QUICStreamCreator, InboundStreamInitializer>?
     private let preferHuffmanEncoding: Bool
+    private let maximumEncodedFieldSectionSize: Int?
     private let logger: Logger
     /// Instances of stream handlers which need to be pinged whenever a dynamic table entry is added.
     private var streamHandlers = [QUICStreamID: StreamHandler]()
@@ -56,16 +57,19 @@ final class HTTP3ConnectionCoordinator<
         streamCreator: QUICStreamCreator,
         type: HTTP3ConnectionType,
         preferHuffmanEncoding: Bool,
+        maximumEncodedFieldSectionSize: Int? = nil,
         maxBufferedDatagramBytes: Int,
         logger: Logger,
     ) {
         precondition(maxBufferedDatagramBytes >= 0)
+        precondition(maximumEncodedFieldSectionSize ?? 0 >= 0)
         self.eventLoop = eventLoop
         self.outboundControlStreamHandler = .init(settings: localSettings)
         self.connectionStateMachine = .init(settings: localSettings, type: type)
         self.streamCreator = streamCreator
         self.logger = logger
         self.preferHuffmanEncoding = preferHuffmanEncoding
+        self.maximumEncodedFieldSectionSize = maximumEncodedFieldSectionSize
         self.datagramBuffer = HTTP3DatagramBuffer(maxAllowedSize: maxBufferedDatagramBytes)
 
         self.qpackCoder = QPACKCoder(
@@ -715,7 +719,11 @@ final class HTTP3ConnectionCoordinator<
         logger[metadataKey: LoggingKeys.h3StreamType] = "\(streamType)"
         logger[metadataKey: LoggingKeys.quicStreamID] = "\(streamID)"
         let streamHandler = StreamHandler(
-            stateMachine: .init(streamType: streamType, incoming: incoming),
+            stateMachine: .init(
+                streamType: streamType,
+                incoming: incoming,
+                maximumEncodedFieldSectionSize: self.maximumEncodedFieldSectionSize
+            ),
             streamID: streamID,
             streamType: streamType,
             qpackCoder: self.forceUnwrapQPACKCoder(sourceLocation: .here()),

@@ -23,7 +23,7 @@ import struct NIOCore.ByteBuffer
 struct HTTP3FrameDecoderStateMachine: ~Copyable {
     enum State: ~Copyable {
         /// We have no unprocessed bytes.
-        case idle
+        case idle(HTTP3FrameDecoder)
 
         /// We have received some bytes but haven't been able to make a frame from them yet.
         case decoding(Decoding)
@@ -40,8 +40,7 @@ struct HTTP3FrameDecoderStateMachine: ~Copyable {
             /// Decodes a single frame from the buffer and reclaims already-read bytes if worthwhile.
             ///
             /// - Returns: The decoded frame, or `nil` if more bytes are needed.
-            /// - Throws: ``HTTP3Error`` propagated from the underlying ``HTTP3FrameDecoder``. This should be treated as
-            ///   a connection-level error.
+            /// - Throws: ``HTTP3Error`` propagated from the underlying ``HTTP3FrameDecoder``.
             mutating func decode() throws(HTTP3Error) -> HTTP3PartialFrameOrUnknown? {
                 let result = try self.decoder.decode(buffer: &self.buffer)
 
@@ -74,8 +73,8 @@ struct HTTP3FrameDecoderStateMachine: ~Copyable {
 
     private let state: State
 
-    init() {
-        self.init(state: .idle)
+    init(decoder: HTTP3FrameDecoder = .init()) {
+        self.init(state: .idle(decoder))
     }
 
     private init(state: consuming State) {
@@ -85,8 +84,7 @@ struct HTTP3FrameDecoderStateMachine: ~Copyable {
     /// Put bytes into the decoder. To get the resulting frames, call decodeNext.
     mutating func buffer(_ buffer: ByteBuffer) {
         switch consume self.state {
-        case .idle:
-            let decoder = HTTP3FrameDecoder()
+        case .idle(let decoder):
             self = .init(state: .decoding(.init(buffer: buffer, decoder: decoder)))
         case .decoding(var decodingState):
             decodingState.buffer.writeImmutableBuffer(buffer)
@@ -129,12 +127,11 @@ struct HTTP3FrameDecoderStateMachine: ~Copyable {
                     return .needMoreBytes
                 }
             } catch {
-                // A malformed frame is a connection error
                 self = .init(state: .previousError)
                 return .emitConnectionError(error)
             }
-        case .idle:
-            self = .init(state: .idle)
+        case .idle(let decoder):
+            self = .init(state: .idle(decoder))
             return .needMoreBytes
         case .previousError:
             self = .init(state: .previousError)

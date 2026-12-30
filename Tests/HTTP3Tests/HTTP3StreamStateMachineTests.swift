@@ -155,6 +155,51 @@ struct HTTP3StreamStateMachineTests {
     }
 
     @available(anyAppleOS 27, *)
+    @Test func encodedFieldSectionLimitRejectsOversizedTrailersBeforePayload() {
+        let limit = self.fieldSectionBytes(self.testRequestHeaderFields).readableBytes
+        var machine = HTTP3StreamStateMachine(
+            streamType: .request,
+            incoming: true,
+            maximumEncodedFieldSectionSize: limit
+        )
+        machine.buffer(.init(bytes: self.testRequestHeaderFrameBytes))
+        machine.assertReceivedHeaders(decode: self.testQpackDecoderClosure())
+
+        machine.buffer(.init(bytes: [UInt8(HTTP3FrameType.headers.rawValue)]))
+        machine.assertNoNext()
+        var length = ByteBuffer()
+        length.writeEncodedInteger(UInt64(limit + 1), strategy: .quic)
+        machine.buffer(length)
+        machine.assertNextIsStreamError { error in
+            #expect(error.code == .fieldSectionTooLarge)
+            #expect(error.h3ErrorCode == .excessiveLoad)
+        }
+        machine.assertNoNext()
+    }
+
+    @available(anyAppleOS 27, *)
+    @Test(arguments: [HTTP3FrameType.headers, .pushPromise], [false, true])
+    func controlStreamRejectsFieldSectionsBeforePayload(type: HTTP3FrameType, receivedSettings: Bool) {
+        var machine = HTTP3StreamStateMachine(streamType: .control, incoming: true, maximumEncodedFieldSectionSize: 4)
+        if receivedSettings {
+            machine.buffer(.init(bytes: self.testSettingsFrameBytes))
+            machine.assertReturnFrame(expected: .settings(self.testSettings))
+        }
+
+        machine.buffer(.init(bytes: [UInt8(type.rawValue), 4]))
+        let action = machine.decodeNext()
+        guard case .emitConnectionError(let error) = action else {
+            Issue.record("Unexpected action \(action)")
+            return
+        }
+        expectH3ErrorEqual(
+            error: error,
+            expectedCode: receivedSettings ? .unexpectedFrame : .firstControlFrameNotSettings,
+            expectedH3ErrorCode: receivedSettings ? .frameUnexpected : .missingSettings
+        )
+    }
+
+    @available(anyAppleOS 27, *)
     @Test func qpack() {
         var machine = HTTP3StreamStateMachine(streamType: .request, incoming: true)
         machine.buffer(.init(bytes: self.testRequestHeaderFrameBytes))
@@ -900,18 +945,26 @@ struct HTTP3StreamStateMachineTests {
     }
 
     @available(anyAppleOS 27, *)
-    @Test func pushPromise() {
+    @Test(arguments: [false, true])
+    func pushPromise(withFieldLimit: Bool) {
         // A push promise is normally valid on a request stream, but we don't allow it because we don't implement push
         // This means we never send a max push id, so it is a protocol error for the remote to send us a push promise
-        var machine = HTTP3StreamStateMachine(streamType: .request, incoming: false)
+        var machine = HTTP3StreamStateMachine(
+            streamType: .request,
+            incoming: false,
+            maximumEncodedFieldSectionSize: withFieldLimit ? 4 : nil
+        )
         // Before simulating receiving a response, we must send a request
         _ = machine.willWriteFrame(.headers(self.testRequestHeaderFields))
 
-        let testFieldSection = self.fieldSectionBytes([
-            .init(name: .init("test")!, value: "value")
-        ])
-        let incomingPushFrameBytes = ByteBuffer(frame: .pushPromise(.init(pushID: 1, fieldSection: testFieldSection)))
-        machine.buffer(incomingPushFrameBytes)
+        if withFieldLimit {
+            machine.buffer(.init(bytes: [UInt8(HTTP3FrameType.pushPromise.rawValue), 5]))
+        } else {
+            let testFieldSection = self.fieldSectionBytes([
+                .init(name: .init("test")!, value: "value")
+            ])
+            machine.buffer(ByteBuffer(frame: .pushPromise(.init(pushID: 1, fieldSection: testFieldSection))))
+        }
 
         let action = machine.decodeNext()
         guard case .emitConnectionError(let error) = action else {
