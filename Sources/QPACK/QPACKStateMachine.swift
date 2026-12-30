@@ -286,9 +286,12 @@ struct QPACKStateMachine<DecodeContext>: ~Copyable {
     private var decoderQueue: FieldSectionQueue<DecodeContext>
     private var outboundDecoderInstructionQueue: OutboundDecoderInstructionQueue
 
-    init(decoderTableMaxCapacity: Int, decoderMaxBlockedStreams: Int) {
+    init(decoderTableMaxCapacity: Int, decoderMaxBlockedStreams: Int, maximumFieldSectionSize: Int? = nil) {
         self.encoderState = .init()
-        self.qpackDecoder = .init(dynamicTableMaxCapacity: decoderTableMaxCapacity)
+        self.qpackDecoder = .init(
+            dynamicTableMaxCapacity: decoderTableMaxCapacity,
+            maximumFieldSectionSize: maximumFieldSectionSize
+        )
         self.decoderQueue = .init(maxItems: decoderMaxBlockedStreams)
         self.outboundDecoderInstructionQueue = .init()
     }

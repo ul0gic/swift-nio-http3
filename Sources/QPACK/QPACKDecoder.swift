@@ -19,11 +19,12 @@ import struct NIOCore.ByteBuffer
 
 /// Why a field section could not be decoded.
 ///
-/// The cases fall into two groups, which call for different handling.
+/// The cases require different handling.
 ///
 /// - ``invalidHeaderName`` and ``invalidHeaderValue``: the field section decoded fine, but the message it carries
 ///   is malformed (RFC 9114 § 4.1.2). Only the stream the section arrived on is at fault: reset it with
 ///   H3_MESSAGE_ERROR, and keep the connection open.
+/// - ``fieldSectionTooLarge``: the section exceeds the local limit. Reset the stream with H3_EXCESSIVE_LOAD.
 /// - ``invalidReference`` and ``invalidFieldSection``: the peer's encoder produced something malformed.
 ///   That is a connection error of type QPACK_DECOMPRESSION_FAILED (RFC 9204 § 6).
 @available(anyAppleOS 27, *)
@@ -36,7 +37,7 @@ public enum QPACKDecoderError: Error, Sendable, Hashable {
     /// whichever case it is, and reported as ``QPACKError/invalidEncoderInstruction``.
     var isConnectionErrorInRequestStream: Bool {
         switch self {
-        case .invalidHeaderName, .invalidHeaderValue:
+        case .invalidHeaderName, .invalidHeaderValue, .fieldSectionTooLarge:
             return false
         case .invalidReference, .invalidFieldSection:
             // RFC 9204 § 2.2.3: a reference to a dynamic table entry that has already been evicted or that has an
@@ -53,6 +54,8 @@ public enum QPACKDecoderError: Error, Sendable, Hashable {
     /// A field value holds a character which isn't permitted: a control character other than HTAB, such as
     /// CR, LF or NUL, or DEL (RFC 9114 § 10.3, RFC 9110 § 5.5).
     case invalidHeaderValue
+
+    case fieldSectionTooLarge
 
     /// A field line references a table entry which doesn't exist (RFC 9204 § 2.2.3).
     case invalidReference
@@ -87,6 +90,7 @@ enum QPACKDecodeResult: Sendable {
 @available(anyAppleOS 27, *)
 struct QPACKDecoder {
     private var dynamicTable: DynamicHeaderTable
+    private let maximumFieldSectionSize: Int
     /// Makes decisions on when and how to sync state with the encoder.
     private var stateSynchronizer: QPACKStateSynchronizer
     /// The number of dynamic table inserts we have acknowledged. See RFC 9204 § 2.1.4.
@@ -96,8 +100,11 @@ struct QPACKDecoder {
         self.dynamicTable.insertCount
     }
 
-    /// - Parameter dynamicTableMaxCapacity: The max the encoder can set the dynamic table capacity to (RFC 9204 § 3.2.3).
-    init(dynamicTableMaxCapacity: Int) {
+    /// - Parameters:
+    ///   - dynamicTableMaxCapacity: Maximum capacity the encoder may set (RFC 9204 § 3.2.3).
+    ///   - maximumFieldSectionSize: Decoded byte limit per section, including field overhead.
+    init(dynamicTableMaxCapacity: Int, maximumFieldSectionSize: Int? = nil) {
+        self.maximumFieldSectionSize = maximumFieldSectionSize ?? .max
         self.stateSynchronizer = QPACKStateSynchronizer()
         // RFC 9204 § 3.2.2 The initial capacity of the dynamic table is zero
         // Target evictable is irrelevant to the decoder
@@ -208,17 +215,17 @@ struct QPACKDecoder {
         guard prefix.requiredInsertCount <= self.dynamicTable.insertCount else {
             return .missingInsertCount
         }
-        var lines = lines
+        let bytes = lines.readableBytesSpan
+        var offset = 0
         do {
             var fields = [HTTPField]()
-            fields.reserveCapacity(QPACKConstants.defaultFieldLinesCapacity)
-            while lines.readableBytes > 0 {
-                // A line which ends early, or holds an integer too large to represent, can't be decoded. RFC 9204 § 6
-                // makes that a connection error of type QPACK_DECOMPRESSION_FAILED.
-                guard let line = try? lines.readFieldLine() else {
-                    return .error(.invalidFieldSection)
-                }
-                try fields.append(self.decodeLine(line, prefix: prefix))
+            var budget = FieldSectionBudget(self.maximumFieldSectionSize)
+            // RFC 9114 § 4.2.2 counts 32 bytes in addition to each uncompressed name and value.
+            let overhead = 32
+            fields.reserveCapacity(min(QPACKConstants.defaultFieldLinesCapacity, budget.remaining / overhead))
+            while offset < bytes.byteCount {
+                guard budget.consume(overhead) else { return .error(.fieldSectionTooLarge) }
+                try fields.append(self.decodeLine(bytes, at: &offset, prefix: prefix, budget: &budget))
             }
             self.stateSynchronizer.sectionProcessed(withRequiredInsertCount: prefix.requiredInsertCount)
             // 4.4.1 After processing an encoded field section whose declared Required Insert Count is not zero, the decoder emits a Section Acknowledgment instruction
@@ -232,87 +239,70 @@ struct QPACKDecoder {
         }
     }
 
-    private func decodeLine(_ line: FieldLine, prefix: FieldSectionPrefix) throws(QPACKDecoderError) -> HTTPField {
-        switch line {
-        case .indexed(let table, let index):
-            let name: HTTPField.Name
-            let value: String
-            switch table {
-            case .staticTable:
-                guard let entry = StaticHeaderTable.get(at: index) else {
-                    throw QPACKDecoderError.invalidReference
-                }
-                name = entry.name
-                value = entry.value
-            case .dynamicTable:
-                // In a field line representation, a relative index of 0 refers to the entry with absolute index equal to Base - 1
-                // `index` comes from the wire and can be larger than Base, which yields a negative absolute index.
-                let absoluteIndex = prefix.base - 1 - index
-                let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-                name = entry.name
-                value = entry.value
+    private func decodeLine(
+        _ bytes: RawSpan,
+        at offset: inout Int,
+        prefix: FieldSectionPrefix,
+        budget: inout FieldSectionBudget
+    ) throws(QPACKDecoderError) -> HTTPField {
+        guard let head = try? bytes.getFieldLineHead(at: offset, budget: &budget) else {
+            throw budget.exceeded ? .fieldSectionTooLarge : .invalidFieldSection
+        }
+        offset += head.bytesRead
+        switch head.value {
+        case .indexed(let reference):
+            let entry = try self.entry(reference, prefix: prefix, budget: &budget)
+            guard budget.consume(entry.value.utf8.count) else {
+                throw QPACKDecoderError.fieldSectionTooLarge
             }
-            return .init(name: name, value: value)
-        case .literal(let requireLiteralRepresentation, let name, let value):
-            guard let fieldName = HTTPField.Name(parsed: name) else {
-                throw QPACKDecoderError.invalidHeaderName
+            return HTTPField(name: entry.name, value: entry.value)
+        case .literal(let name, let neverIndexed):
+            let fieldName: HTTPField.Name?
+            switch name {
+            case .reference(let reference):
+                fieldName = try self.entry(reference, prefix: prefix, budget: &budget).name
+            case .text(let name):
+                fieldName = HTTPField.Name(parsed: name)
             }
+            guard let value = try? bytes.getQPACKEncodedString(at: offset, withPrefix: 8, budget: &budget) else {
+                throw budget.exceeded ? .fieldSectionTooLarge : .invalidFieldSection
+            }
+            guard let fieldName else { throw QPACKDecoderError.invalidHeaderName }
+            offset += value.bytesRead
             return try HTTPField.makeField(
                 name: fieldName,
-                validatingValue: value,
-                requireLiteralRepresentation: requireLiteralRepresentation
-            )
-        case .literalWithNameReference(let requireLiteralRepresentation, let table, let index, let value):
-            let name: HTTPField.Name
-            switch table {
-            case .staticTable:
-                guard let entry = StaticHeaderTable.get(at: index) else {
-                    throw QPACKDecoderError.invalidReference
-                }
-                name = entry.name
-            case .dynamicTable:
-                // In a field line representation, a relative index of 0 refers to the entry with absolute index equal to Base - 1
-                // `index` comes from the wire and can be larger than Base, which yields a negative absolute index.
-                let absoluteIndex = prefix.base - 1 - index
-                let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-                name = entry.name
-            }
-            return try HTTPField.makeField(
-                name: name,
-                validatingValue: value,
-                requireLiteralRepresentation: requireLiteralRepresentation
-            )
-        case .indexedWithPostBase(let index):
-            // Post-Base indices are used in field line representations for entries with absolute indices greater
-            // than or equal to Base, starting at 0 for the entry with absolute index equal to Base and increasing
-            // in the same direction as the absolute index.
-            // With a Required Insert Count of zero, Base is the peer's Delta Base, which can be `Int.max`.
-            let (absoluteIndex, overflow) = prefix.base.addingReportingOverflow(index)
-            guard !overflow else {
-                throw QPACKDecoderError.invalidReference
-            }
-            let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-            return .init(name: entry.name, value: entry.value)
-        case .literalWithNameReferenceWithPostBase(let requireLiteralRepresentation, let index, let value):
-            // With a Required Insert Count of zero, Base is the peer's Delta Base, which can be `Int.max`.
-            let (absoluteIndex, overflow) = prefix.base.addingReportingOverflow(index)
-            guard !overflow else {
-                throw QPACKDecoderError.invalidReference
-            }
-            let entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
-            return try HTTPField.makeField(
-                name: entry.name,
-                validatingValue: value,
-                requireLiteralRepresentation: requireLiteralRepresentation
+                validatingValue: value.value,
+                requireLiteralRepresentation: neverIndexed
             )
         }
+    }
+
+    private func entry(
+        _ reference: FieldReference,
+        prefix: FieldSectionPrefix,
+        budget: inout FieldSectionBudget
+    ) throws(QPACKDecoderError) -> (name: HTTPField.Name, value: String) {
+        let entry: (name: HTTPField.Name, value: String)
+        switch reference {
+        case .relative(.staticTable, let index):
+            guard let field = StaticHeaderTable.get(at: index) else { throw QPACKDecoderError.invalidReference }
+            entry = field
+        case .relative(.dynamicTable, let index):
+            entry = try self.dynamicTableEntry(absoluteIndex: prefix.base - 1 - index, prefix: prefix)
+        case .postBase(let index):
+            let (absoluteIndex, overflow) = prefix.base.addingReportingOverflow(index)
+            guard !overflow else { throw QPACKDecoderError.invalidReference }
+            entry = try self.dynamicTableEntry(absoluteIndex: absoluteIndex, prefix: prefix)
+        }
+        guard budget.consume(entry.name.rawName.utf8.count) else { throw QPACKDecoderError.fieldSectionTooLarge }
+        return entry
     }
 
     /// The dynamic table entry with `absoluteIndex`, if the field section may reference it.
     private func dynamicTableEntry(
         absoluteIndex: Int,
         prefix: FieldSectionPrefix
-    ) throws(QPACKDecoderError) -> HeaderTableEntry {
+    ) throws(QPACKDecoderError) -> (name: HTTPField.Name, value: String) {
         // RFC 9204 § 2.2.3: a reference to an absolute index greater than or equal to the Required Insert Count is
         // an error, even if the table holds the entry. `DynamicHeaderTable` overflows on a negative absolute index.
         guard absoluteIndex >= 0, absoluteIndex < prefix.requiredInsertCount,
@@ -320,7 +310,7 @@ struct QPACKDecoder {
         else {
             throw QPACKDecoderError.invalidReference
         }
-        return entry
+        return (entry.name, entry.value)
     }
 
     func decodeFieldSectionPrefix(_ prefix: EncodedFieldSectionPrefix) -> FieldSectionPrefix? {

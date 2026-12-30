@@ -76,6 +76,7 @@ final class HTTP3ConnectionCoordinator<
             encoderTableMaxCapacity: Int(clamping: localSettings.qpackMaximumTableCapacity),
             decoderTableMaxCapacity: Int(clamping: localSettings.qpackMaximumTableCapacity),
             decoderMaxBlockedStreams: Int(clamping: localSettings.qpackBlockedStreams),
+            maximumFieldSectionSize: localSettings.maximumFieldSectionSize.map { Int(clamping: $0) },
             errorDelegate: self
         )
     }

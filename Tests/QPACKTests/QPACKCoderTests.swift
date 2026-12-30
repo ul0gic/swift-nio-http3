@@ -286,6 +286,42 @@ struct QPACKCoderTests {
     }
 
     @available(anyAppleOS 27, *)
+    @Test(arguments: [false, true])
+    func decodedFieldSectionLimitIncludesIndexedFieldsAndLiteralOctets(huffman: Bool) {
+        // RFC 9114 § 4.2.2: content-type application/json costs 60 bytes and cookie aaaaaaaa costs 46.
+        let coder = TestCoder(
+            encoderTableMaxCapacity: 0,
+            decoderTableMaxCapacity: 0,
+            decoderMaxBlockedStreams: 0,
+            maximumFieldSectionSize: 60 + 46,
+            errorDelegate: TestConnection()
+        )
+        func section(cookie: String) -> ByteBuffer {
+            FieldSection(
+                prefix: .init(encodedRequiredInsertCount: 0, deltaBase: 0, signBit: false),
+                lines: [
+                    .indexed(.staticTable, index: 46),
+                    .literal(requireLiteralRepresentation: false, name: "cookie", value: cookie),
+                ]
+            ).bytes(preferHuffmanEncoding: huffman)
+        }
+
+        let oversized = TestDecodeReceiver()
+        coder.decodeFields(section(cookie: "aaaaaaaaa"), streamID: 0, decodeReceiver: oversized)
+        #expect(oversized.results.count == 1)
+        #expect(oversized.errors.first == .decodeError(.fieldSectionTooLarge))
+        #expect(oversized.errors.first?.isConnectionError == false)
+
+        let sibling = TestDecodeReceiver()
+        coder.decodeFields(section(cookie: "aaaaaaaa"), streamID: 4, decodeReceiver: sibling)
+        let expected = [
+            HTTPField(name: .contentType, value: "application/json"),
+            HTTPField(name: .cookie, value: "aaaaaaaa"),
+        ]
+        #expect(sibling.decodedFields == [expected])
+    }
+
+    @available(anyAppleOS 27, *)
     @Test func decodeHeadersSendsSectionAcknowledgement() throws {
         let connection = TestConnection()
         let coder = Self.makeTestCoder(errorDelegate: connection)

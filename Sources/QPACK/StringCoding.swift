@@ -14,6 +14,29 @@
 
 import struct NIOCore.ByteBuffer
 
+struct FieldSectionBudget {
+    private(set) var remaining: Int
+    private(set) var exceeded = false
+
+    init(_ remaining: Int = .max) {
+        self.remaining = remaining
+    }
+
+    mutating func check(_ bytes: Int) -> Bool {
+        guard bytes <= self.remaining else {
+            self.exceeded = true
+            return false
+        }
+        return true
+    }
+
+    mutating func consume(_ bytes: Int) -> Bool {
+        guard self.check(bytes) else { return false }
+        self.remaining -= bytes
+        return true
+    }
+}
+
 extension ByteBuffer {
     /// Read one QPACK encoded string from this ByteBuffer.
     /// Will move the reader index to the end of the string.
@@ -46,6 +69,16 @@ extension RawSpan {
         at offset: Int,
         withPrefix prefix: Int
     ) throws(IntegerReadingError) -> Decoded<String>? {
+        var budget = FieldSectionBudget()
+        return try self.getQPACKEncodedString(at: offset, withPrefix: prefix, budget: &budget)
+    }
+
+    @available(anyAppleOS 27, *)
+    func getQPACKEncodedString(
+        at offset: Int,
+        withPrefix prefix: Int,
+        budget: inout FieldSectionBudget
+    ) throws(IntegerReadingError) -> Decoded<String>? {
         /// RFC 9204 4.1.2: The prefix size, N, can have a value between 2 and 8, inclusive. The remainder of the string literal is unmodified.
         precondition(prefix >= 2)
         precondition(prefix <= 8)
@@ -68,7 +101,7 @@ extension RawSpan {
         let string: String
         if huffmanEncoded {
             // Checks the length against the bytes we have, and returns nil if the string runs past them.
-            guard let decoded = self.getHuffmanEncodedString(at: start, length: lengthInt.value) else {
+            guard let decoded = self.getHuffmanEncodedString(at: start, length: lengthInt.value, budget: &budget) else {
                 return nil
             }
             string = decoded
@@ -76,7 +109,7 @@ extension RawSpan {
             // The length comes off the wire, so check it against the bytes we have before forming a range. The
             // integer reader never reads past the end of the span, so `start` is at most `byteCount` and can't
             // overflow.
-            guard lengthInt.value <= self.byteCount &- start else {
+            guard lengthInt.value <= self.byteCount &- start, budget.consume(lengthInt.value) else {
                 return nil
             }
             string = self.extracting(start..<(start &+ lengthInt.value)).withUnsafeBytes { bytes in

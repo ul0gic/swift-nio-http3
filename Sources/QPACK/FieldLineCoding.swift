@@ -199,91 +199,98 @@ extension ByteBuffer {
     }
 }
 
+@available(anyAppleOS 27, *)
+enum FieldReference: Sendable, Hashable {
+    case relative(QPACKReferenceTable, index: Int)
+    case postBase(index: Int)
+}
+
+@available(anyAppleOS 27, *)
+enum FieldLineHead: Sendable, Hashable {
+    case indexed(FieldReference)
+    case literal(Name, neverIndexed: Bool)
+
+    enum Name: Sendable, Hashable {
+        case reference(FieldReference)
+        case text(String)
+    }
+}
+
 extension RawSpan {
     /// Get a single ``FieldLine``, which starts `offset` bytes into the span.
     /// - Returns: The line, or nil if it cannot be decoded.
     @available(anyAppleOS 27, *)
     func getFieldLine(at offset: Int) throws(IntegerReadingError) -> Decoded<FieldLine>? {
-        guard let firstByte = self.getByte(at: offset) else {
-            return nil
-        }
-        if firstByte & 0x80 == 0x80 {
-            // First bit is 1. This is an Indexed Field Line
-            // The 2nd bit represents static table (1) or dynamic table (0)
-            let table = QPACKReferenceTable.staticIfTrue(firstByte & 0x40 == 0x40)
-            // Remaining 6 bits are start of the integer for the relative index
-            guard let relativeIndex = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 6)
-            else {
+        var budget = FieldSectionBudget()
+        guard let head = try self.getFieldLineHead(at: offset, budget: &budget) else { return nil }
+        switch head.value {
+        case .indexed(.relative(let table, let index)):
+            return .init(value: .indexed(table, index: index), bytesRead: head.bytesRead)
+        case .indexed(.postBase(let index)):
+            return .init(value: .indexedWithPostBase(index: index), bytesRead: head.bytesRead)
+        case .literal(let name, let neverIndexed):
+            guard let value = try self.getQPACKEncodedString(at: offset + head.bytesRead, withPrefix: 8) else {
                 return nil
             }
-            return .init(value: .indexed(table, index: relativeIndex.value), bytesRead: relativeIndex.bytesRead)
-        } else if firstByte & 0x40 == 0x40 {
-            // First 2 bits are 01. This is Literal Field Line with Name Reference
-            // 3rd bit is N, if set then the encoded field line MUST always be encoded with a literal representation
-            let requireLiteralRepresentation = firstByte & 0x20 == 0x20
-            // 4th bit represents static table (1) or dynamic table (0)
-            let table = QPACKReferenceTable.staticIfTrue(firstByte & 0x10 == 0x10)
-            // Next 4 bits are the start of the index int
+            let line: FieldLine
+            switch name {
+            case .reference(.relative(let table, let index)):
+                line = .literalWithNameReference(
+                    requireLiteralRepresentation: neverIndexed,
+                    table: table,
+                    index: index,
+                    value: value.value
+                )
+            case .reference(.postBase(let index)):
+                line = .literalWithNameReferenceWithPostBase(
+                    requireLiteralRepresentation: neverIndexed,
+                    index: index,
+                    value: value.value
+                )
+            case .text(let name):
+                line = .literal(requireLiteralRepresentation: neverIndexed, name: name, value: value.value)
+            }
+            return .init(value: line, bytesRead: head.bytesRead + value.bytesRead)
+        }
+    }
+
+    // Resolve and charge a referenced name before allocating its literal value (RFC 9204 § 4.5).
+    @available(anyAppleOS 27, *)
+    func getFieldLineHead(
+        at offset: Int,
+        budget: inout FieldSectionBudget
+    ) throws(IntegerReadingError) -> Decoded<FieldLineHead>? {
+        guard let first = self.getByte(at: offset) else { return nil }
+        switch first >> 4 {
+        case 8...15:
+            guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 6) else {
+                return nil
+            }
+            let table = QPACKReferenceTable.staticIfTrue(first & 0x40 != 0)
+            return .init(value: .indexed(.relative(table, index: index.value)), bytesRead: index.bytesRead)
+        case 4...7:
             guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 4) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8) else {
+            let table = QPACKReferenceTable.staticIfTrue(first & 0x10 != 0)
+            let name = FieldReference.relative(table, index: index.value)
+            return .init(value: .literal(.reference(name), neverIndexed: first & 0x20 != 0), bytesRead: index.bytesRead)
+        case 2...3:
+            guard let name = try self.getQPACKEncodedString(at: offset, withPrefix: 4, budget: &budget) else {
                 return nil
             }
-            return .init(
-                value: .literalWithNameReference(
-                    requireLiteralRepresentation: requireLiteralRepresentation,
-                    table: table,
-                    index: index.value,
-                    value: value.value
-                ),
-                bytesRead: index.bytesRead + value.bytesRead
-            )
-        } else if firstByte & 0x20 == 0x20 {
-            // First 3 bits are 001. This is Literal Field Line with Literal Name
-            // 4th bit is N, if set then the encoded field line MUST always be encoded with a literal representation
-            let requireLiteralRepresentation = firstByte & 0x10 == 0x10
-            guard let name = try self.getQPACKEncodedString(at: offset, withPrefix: 4) else {
+            return .init(value: .literal(.text(name.value), neverIndexed: first & 0x10 != 0), bytesRead: name.bytesRead)
+        case 1:
+            guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 4) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + name.bytesRead, withPrefix: 8) else {
-                return nil
-            }
-            return .init(
-                value: .literal(
-                    requireLiteralRepresentation: requireLiteralRepresentation,
-                    name: name.value,
-                    value: value.value
-                ),
-                bytesRead: name.bytesRead + value.bytesRead
-            )
-        } else if firstByte & 0x10 == 0x10 {
-            // First 4 bits are 0001. This is Indexed Field Line with Post-Base Index
-            // Remaining 4 bits are start of the integer for the relative index of the dynamic table
-            guard let relativeIndex = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 4)
-            else {
-                return nil
-            }
-            return .init(value: .indexedWithPostBase(index: relativeIndex.value), bytesRead: relativeIndex.bytesRead)
-        } else {
-            // First 4 bits are 0000. This is Literal Field Line with Post-Base Name Reference
-            // 5th bit is N, if set then the encoded field line MUST always be encoded with a literal representation
-            let requireLiteralRepresentation = firstByte & 0x8 == 0x8
-            // Remaining 4 bits are start of the integer for the post-base index of the dynamic table
+            return .init(value: .indexed(.postBase(index: index.value)), bytesRead: index.bytesRead)
+        default:
             guard let index = try self.getQPACKPrefixedInteger(as: Int.self, at: offset, withPrefix: 3) else {
                 return nil
             }
-            guard let value = try self.getQPACKEncodedString(at: offset + index.bytesRead, withPrefix: 8) else {
-                return nil
-            }
-            return .init(
-                value: .literalWithNameReferenceWithPostBase(
-                    requireLiteralRepresentation: requireLiteralRepresentation,
-                    index: index.value,
-                    value: value.value
-                ),
-                bytesRead: index.bytesRead + value.bytesRead
-            )
+            let name = FieldReference.postBase(index: index.value)
+            return .init(value: .literal(.reference(name), neverIndexed: first & 0x08 != 0), bytesRead: index.bytesRead)
         }
     }
 

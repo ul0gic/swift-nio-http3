@@ -78,10 +78,6 @@ extension RawSpan {
     /// The shortest code in the QPACK Huffman table is 5 bits, so `encodedLength` octets carry
     /// `floor(encodedLength * 8 / 5)` symbols at most. We round up, which is one byte of slack
     /// at most and keeps the arithmetic obviously non-negative.
-    ///
-    /// This bound is load-bearing for memory safety, not just a heuristic: ``huffmanDecode(into:)``
-    /// writes into its destination without bounds checks, relying on the destination having
-    /// been sized with this function.
     fileprivate static func maxHuffmanDecodedLength(ofEncodedLength encodedLength: Int) -> Int {
         (encodedLength * 8 + 4) / 5
     }
@@ -98,6 +94,12 @@ extension RawSpan {
     /// - Returns: The decoded `String`, or nil if it can't be read.
     @available(anyAppleOS 27, *)
     func getHuffmanEncodedString(at offset: Int, length: Int) -> String? {
+        var budget = FieldSectionBudget()
+        return self.getHuffmanEncodedString(at: offset, length: length, budget: &budget)
+    }
+
+    @available(anyAppleOS 27, *)
+    func getHuffmanEncodedString(at offset: Int, length: Int, budget: inout FieldSectionBudget) -> String? {
         guard offset >= 0, offset <= self.byteCount, length >= 0, length <= self.byteCount &- offset else {
             return nil
         }
@@ -106,14 +108,14 @@ extension RawSpan {
         }
 
         let encoded = self.extracting(offset..<(offset &+ length))
-        let maxDecodedLength = Self.maxHuffmanDecodedLength(ofEncodedLength: length)
+        let maxDecodedLength = min(Self.maxHuffmanDecodedLength(ofEncodedLength: length), budget.remaining)
 
         if maxDecodedLength <= Self.huffmanStackDecodeThreshold {
             // Decode into a stack buffer and then hand the exact byte count to `String`, so short
             // results can live inline in the `String` rather than forcing a heap allocation.
             return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: maxDecodedLength) { scratch in
                 var output = OutputSpan(buffer: scratch, initializedCount: 0)
-                guard encoded.huffmanDecode(into: &output) else {
+                guard encoded.huffmanDecode(into: &output, budget: &budget) else {
                     return nil
                 }
                 let count = output.finalize(for: scratch)
@@ -126,7 +128,7 @@ extension RawSpan {
         // beyond the inline-storage limit anyway, so the allocation was unavoidable.
         return try? String(unsafeUninitializedCapacity: maxDecodedLength) { backingStorage in
             var output = OutputSpan(buffer: backingStorage, initializedCount: 0)
-            guard encoded.huffmanDecode(into: &output) else {
+            guard encoded.huffmanDecode(into: &output, budget: &budget) else {
                 throw HuffmanDecodeError.invalidState
             }
             return output.finalize(for: backingStorage)
@@ -135,13 +137,13 @@ extension RawSpan {
 
     /// Decodes the whole span as Huffman-encoded octets, appending the decoded bytes to `destination`.
     ///
-    /// - Precondition: `destination` must have room for
-    ///   ``maxHuffmanDecodedLength(ofEncodedLength:)`` bytes; the writes below are unchecked.
+    /// - Precondition: `destination` must have room for the smaller of the decoded bound and the remaining budget.
     /// - Returns: `true` if the input was a valid Huffman encoding, in which case `destination`
     ///   holds the decoded bytes. On `false` the contents of `destination` are unspecified.
     @available(anyAppleOS 27, *)
-    private func huffmanDecode(into destination: inout OutputSpan<UInt8>) -> Bool {
-        assert(destination.freeCapacity >= Self.maxHuffmanDecodedLength(ofEncodedLength: self.byteCount))
+    private func huffmanDecode(into destination: inout OutputSpan<UInt8>, budget: inout FieldSectionBudget) -> Bool {
+        let bound = Self.maxHuffmanDecodedLength(ofEncodedLength: self.byteCount)
+        assert(destination.freeCapacity >= min(bound, budget.remaining))
 
         // The loop writes through an `UnsafeMutableBufferPointer` rather than calling
         // `destination.append(_:)`. `append` bounds-checks and bumps the span's count on every
@@ -164,6 +166,7 @@ extension RawSpan {
                         return false
                     }
                     if t.flags.contains(.symbol) {
+                        guard budget.check(initializedCount + 1) else { return false }
                         buffer[initializedCount] = t.sym
                         initializedCount &+= 1
                     }
@@ -173,6 +176,7 @@ extension RawSpan {
                         return false
                     }
                     if t.flags.contains(.symbol) {
+                        guard budget.check(initializedCount + 1) else { return false }
                         buffer[initializedCount] = t.sym
                         initializedCount &+= 1
                     }
@@ -181,7 +185,7 @@ extension RawSpan {
                     acceptable = t.flags.contains(.accepted)
                 }
 
-                return acceptable
+                return acceptable && budget.consume(initializedCount)
             }
         }
     }
